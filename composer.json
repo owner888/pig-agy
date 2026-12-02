@@ -1,0 +1,9 @@
+{
+    "name": "owner888/pig-agy",
+    "description": "Official Antigravity CLI ACP integration for pig (experimental)",
+    "type": "library",
+    "license": "MIT",
+    "require": {"php": ">=8.3"},
+    "autoload": {"psr-4": {"PigAgy\\": "src/"}},
+    "extra": {"pig": {"extensions": ["./extensions/pig-agy.php"]}}
+}
