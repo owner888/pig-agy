@@ -6,7 +6,7 @@ A pure-PHP integration of Google's official Antigravity CLI with pig. ACP carrie
 
 ## Current milestone
 
-This package provides an interactive ACP Agent integration, **not a model provider**. It starts the official agy only when the person invokes `/agy chat`, a configuration command, or sends input after explicitly enabling `/agy on`, and approves the new session.
+This package provides an interactive ACP Agent integration, **not a model provider**. It starts the official agy only when the person invokes `/agy chat` or a configuration command, submits a reviewed `/agy handoff`, or sends input after explicitly enabling `/agy on`, and approves the new session.
 
 - Reuses pig's asynchronous JSON-RPC stdio transport for ACP.
 - An ephemeral authenticated loopback HTTP MCP endpoint advertises the currently allowed tools and checks availability on every invocation.
@@ -91,9 +91,21 @@ Install the official [Antigravity CLI](https://antigravity.google/download/) and
 pig install git:github.com/owner888/pig-agy
 ```
 
-The extension then loads in normal pig launches, including `pig -r` and `pig -c`; no temporary `--extension` argument is needed. To pin the initial experimental release, use `git:github.com/owner888/pig-agy@v0.1.0` instead. Use `pig update git:github.com/owner888/pig-agy` to update the unpinned package.
+The extension then loads in normal pig launches, including `pig -r` and `pig -c`; no temporary `--extension` argument is needed. To pin this experimental release, use `git:github.com/owner888/pig-agy@v0.1.1` instead. Use `pig update git:github.com/owner888/pig-agy` to update the unpinned package.
 
-Resume a saved pig session and run `/agy on` to reconnect its official ACP conversation. A previous ordinary pig conversation without an ACP binding is not replayed into Antigravity; it starts a separate ACP conversation.
+Resume a saved pig session and run `/agy on` to reconnect its official ACP conversation. A previous ordinary pig conversation without an ACP binding is not replayed into Antigravity; use the reviewed task handoff below instead.
+
+## Handoff an ordinary pig conversation
+
+Open the original conversation with `pig -r`, then run:
+
+```text
+/agy handoff
+```
+
+This asks the currently selected pig model to produce a concise task handoff using pig's existing budget-aware branch summarization. It is a model request with the selected pig provider (normal usage may apply); it does not compact or modify the original conversation. Bulk tool results and ACP display-only records are excluded, and the summary prompt asks for goals, constraints, decisions, files and next steps without credentials, raw history or system instructions.
+
+Review and edit the draft in the editor, then explicitly choose **Send reviewed handoff**. Only that approved text is sent as a normal user message to the official ACP agent, and the Antigravity input mode is enabled. Escape while generating or reviewing, or choosing Cancel, sends nothing to ACP. This is a task handoff rather than a lossless context/cache transfer; add any missing details during review.
 
 ## Local diagnostics
 
@@ -125,7 +137,7 @@ Real CLI 1.5.22 probes reached ACP confirmation for the MCP echo tool. The first
 With a pig checkout including its development dependencies next to this directory:
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php tests/CancellationTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php tests/CancellationTest.php tests/HandoffTest.php
 ```
 
 Set `PIG_DIR` if the pig checkout is elsewhere. The fixture starts a real PHP subprocess speaking ACP, connects to the local MCP bridge, discovers and invokes a synthetic echo tool, and emits text and reasoning updates. Tests also cover actual `tool_call` permission hooks, revoked tools, invalid arguments, missing authorization, abort and child exit. Agent mode tests exercise actual pig read/search tools in a temporary project, repeated prompts in one ACP conversation, dynamic model/thinking/mode selection and updates, scoped grants, one-time approval receipts, outside/symlink denials, host hooks and live tool removal; search tools report their normal missing-dependency error if fd/rg are absent. Transcript tests verify native observation/host card deduplication, partial status handling, actual TUI rendering and exclusion from pig's model context. Input routing tests verify explicit opt-in, raw text and image forwarding, slash/background exclusion, and no fallback after refusal. Resume tests reopen a real pig session file and restore a fixture ACP conversation across two subprocesses, retaining mode, refreshing the bridge, and refusing cross-session bindings or implicit replacement after resume errors. Usage tests cover the official quota shape, unknown reset times, actual ACP context updates and absent cost; the real CLI quota fetch is also verified independently. No account or model requests are needed.

@@ -8,6 +8,8 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
 - Keep the unmodified Antigravity harness as the agent, using supported ACP/MCP interfaces
   (Antigravity Terms, section 6). Do not register it as a raw model Provider. For direct Gemini API
   or Agent Platform access, use pig's existing Google providers.
+- Handoff from a pig conversation must be a separate, user-reviewed task summary. Never
+  automatically replay pig's transcript or system prompt into Antigravity.
 - An MCP catalog is not authorization: check the current allowed tools on every invocation.
   Never execute a native agy tool again in pig. ACP permission requests always require an operator;
   local host grants must be explicit and scoped, or match an approved one-time ACP request exactly.

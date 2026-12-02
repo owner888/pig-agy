@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.1] - 2026-12-02
+
+### Added
+
+- `/agy handoff` generates a budget-aware task summary using the selected pig model without modifying the original conversation. Edit and explicitly approve the draft before sending it as a normal ACP user message; cancel sends nothing. Enable Antigravity input after approval.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-当前提供交互式 ACP Agent 集成，**不是模型 Provider**。仅在操作者执行 `/agy chat`、配置命令，或明确开启 `/agy on` 后发送普通输入并确认新会话时启动官方 agy。
+当前提供交互式 ACP Agent 集成，**不是模型 Provider**。仅在操作者执行 `/agy chat`、配置命令，发送已审核的 `/agy handoff`，或明确开启 `/agy on` 后发送普通输入并确认新会话时启动官方 agy。
 
 - 复用 pig 的异步 JSON-RPC stdio 传输实现 ACP。
 - 临时本地回环 HTTP MCP 服务需要认证，仅发布当前允许的工具，调用时再次校验可用性。
@@ -91,9 +91,21 @@ ACP 返回 `usage_update` 时，pig-agy 在独立状态栏显示最近一次报�
 pig install git:github.com/owner888/pig-agy
 ```
 
-安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定首个实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.0`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
+安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.1`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
 
-恢复已保存的 pig 会话后执行 `/agy on`，即可重新连接其官方 ACP 会话。之前仅使用普通 pig 模型、没有 ACP 绑定的长对话不会自动重放给 Antigravity，而会开启独立 ACP 会话。
+恢复已保存的 pig 会话后执行 `/agy on`，即可重新连接其官方 ACP 会话。之前仅使用普通 pig 模型、没有 ACP 绑定的长对话不会自动重放给 Antigravity，请使用下面的人工审核任务交接功能。
+
+## 普通 pig 对话的任务交接
+
+使用 `pig -r` 打开原对话，然后执行：
+
+```text
+/agy handoff
+```
+
+使用当前选择的 pig 模型，通过 pig 已有的预算感知分支总结机制生成简明任务交接摘要。这是使用当前 pig Provider 的模型请求（可能产生正常用量），不会压缩或修改原会话。排除大量工具结果及 ACP 仅展示记录，要求总结目标、约束、决策、文件及后续工作，不包含凭证、原始历史或系统指令。
+
+在编辑器审核并修改草稿，再明确选择 **Send reviewed handoff**。仅将这份已批准的文字作为普通用户消息发送给官方 ACP Agent，并开启 Antigravity 输入模式。生成或审核时按 Esc，或选择 Cancel，不向 ACP 发送任何内容。这是任务交接，不是无损上下文或缓存转移；有缺失信息可在审核时补充。
 
 ## 本地诊断
 
@@ -125,7 +137,7 @@ php scripts/probe-tool.php --live
 相邻目录有包含开发依赖的 pig 源码时执行：
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php tests/CancellationTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php tests/CancellationTest.php tests/HandoffTest.php
 ```
 
 可用 `PIG_DIR` 指定其他 pig 源码目录。测试启动真实 PHP 模拟 ACP 子进程，连接本地 MCP 桥，发现并执行模拟 echo 工具，返回文本和思考事件。另测试真实 `tool_call` 权限 Hook、禁用工具、非法参数、无认证请求、取消及进程退出。Agent 模式测试使用临时项目中的真实 pig 读取及搜索工具，验证同一 ACP 会话的多轮提示、动态模型、思考等级及执行模式选择和更新、范围授权、单次授权凭证、项目外及符号链接的拒绝、宿主 Hooks 和动态禁用工具；未安装 fd/rg 时验证原工具的正常缺失依赖错误。会话展示测试验证原生事件与宿主卡片去重、不完整状态处理、实际 TUI 渲染以及不进入 pig 模型上下文。输入路由测试验证显式开启、原始文本与图片转发、斜杠及后台输入排除，以及拒绝后不回退到其他模型。恢复测试重新打开真实 pig 会话文件，在两次模拟 ACP 子进程间恢复会话，保留执行模式、刷新工具桥并拒绝跨会话绑定或恢复失败后的隐式新建。用量测试覆盖官方额度格式、未知重置时间、实际 ACP 上下文更新及缺失费用；真实 CLI 额度获取也已独立验证。不需要账号或模型请求。

@@ -10,6 +10,7 @@ use Pig\CodingAgent\Usage\UsageView;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpAgent;
 use PigAgy\AcpClient;
+use PigAgy\AcpHandoff;
 use PigAgy\AcpInputRouter;
 use PigAgy\AcpTranscriptRenderer;
 use PigAgy\AgyUsage;
@@ -26,6 +27,7 @@ require_once __DIR__ . '/../src/AcpBinding.php';
 require_once __DIR__ . '/../src/AcpSessionConfig.php';
 require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
+require_once __DIR__ . '/../src/AcpHandoff.php';
 
 return static function (ExtensionApi $pig): void {
     $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, AcpTranscriptRenderer::render(...));
@@ -38,6 +40,7 @@ return static function (ExtensionApi $pig): void {
         $permission,
     ));
     $router = new AcpInputRouter();
+    $handoff = new AcpHandoff();
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig): void {
         try {
             $answer = $agent->prompt($prompt, $ctx, $images);
@@ -59,8 +62,15 @@ return static function (ExtensionApi $pig): void {
             $ctx->ui->notify('ACP turn failed: ' . $error->getMessage(), 'error');
         }
     };
-    $pig->on('input', static fn (InputEvent $event, ExtensionContext $ctx): InputEventResult => $router->handle($event, $ctx, $chat));
-    $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent, $router): void {
+    $pig->on('input', static function (InputEvent $event, ExtensionContext $ctx) use ($router, $chat, $handoff): InputEventResult {
+        if ($handoff->isBusy() && in_array($event->source, ['interactive', 'rpc'], true) && !str_starts_with(ltrim($event->text), '/')) {
+            $ctx->ui->notify('Handoff is in progress. Wait or use /agy cancel.', 'warning');
+            return InputEventResult::handled();
+        }
+        return $router->handle($event, $ctx, $chat);
+    });
+    $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent, $router, $handoff): void {
+        $handoff->cancel();
         try {
             $router->disable($ctx);
             $ctx->ui->setStatus('agy-usage', null);
@@ -68,14 +78,19 @@ return static function (ExtensionApi $pig): void {
             $agent->close();
         }
     });
-    $pig->on('before_agent_start', static function ($event, ExtensionContext $ctx) use ($agent): void {
+    $pig->on('before_agent_start', static function ($event, ExtensionContext $ctx) use ($agent, $handoff): void {
+        $handoff->cancel();
         if ($agent->isBusy()) {
             $agent->close();
             $ctx->ui->notify('Antigravity turn cancelled before starting pig.');
         }
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat): void {
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff): void {
         $args = trim($args);
+        if ($handoff->isBusy() && !in_array($args, ['cancel', 'off', 'close'], true)) {
+            $ctx->ui->notify('Handoff is in progress. Wait or use /agy cancel.', 'warning');
+            return;
+        }
         if ($args === 'on') {
             try {
                 $router->enable($ctx);
@@ -87,10 +102,30 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if ($args === 'cancel') {
-            $ctx->ui->notify($agent->cancel() ? 'Antigravity cancellation requested.' : 'No active Antigravity turn.');
+            $cancelled = $agent->cancel() || $handoff->cancel();
+            $ctx->ui->notify($cancelled ? 'Antigravity cancellation requested.' : 'No active Antigravity turn or handoff.');
+            return;
+        }
+        if ($args === 'handoff') {
+            if ($agent->isBusy()) {
+                $ctx->ui->notify('Wait for the current ACP turn before generating a handoff.', 'warning');
+                return;
+            }
+            try {
+                $sent = $handoff->run($ctx, static function (string $reviewed, ExtensionContext $context) use ($router, $chat): void {
+                    $router->enable($context);
+                    $chat($reviewed, $context);
+                });
+                if (!$sent) {
+                    $ctx->ui->notify('Handoff cancelled; nothing sent to Antigravity.');
+                }
+            } catch (Throwable $error) {
+                $ctx->ui->notify('Handoff failed: ' . $error->getMessage(), 'error');
+            }
             return;
         }
         if ($args === 'off' || $args === 'close') {
+            $handoff->cancel();
             try {
                 $router->disable($ctx);
                 $ctx->ui->setStatus('agy-usage', null);
@@ -134,7 +169,7 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | cancel | model [id] | thinking [level] | mode [value] | usage | close | doctor [session]');
+            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | cancel | model [id] | thinking [level] | mode [value] | usage | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';
