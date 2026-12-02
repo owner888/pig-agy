@@ -2,11 +2,12 @@
 
 ## Unreleased
 
+## [0.1.0] - 2026-12-02
+
 ### Added
 
 - Experimental ACP transport on pig's asynchronous stdio implementation and `/agy doctor` for handshake diagnostics.
-- Session-scoped authenticated MCP tool-bridge prototype with live allowlist checks and host permission hooks. Offline subprocess and session-gate tests; no live provider registration until native tool restrictions are verified.
-- Experimental Provider adapter parks MCP requests across normal pig tool-use responses, returning the matching tool result into the same ACP prompt. Tests cover native Agent Loop recording, permission rejections, cancellation and authentication without consumer OAuth fallback.
+- Session-scoped authenticated MCP tool bridge with live allowlist checks and host permission hooks. Offline subprocess and session-gate tests.
 - Real CLI 1.5.22 ACP initialization verified; empty session creation requires authentication. `/agy doctor session` reports this separately without a model prompt.
 - Manual live MCP echo probe and optional one-time ACP permission callback. Verified on official CLI 1.5.22: after one-time operator approval, the real model invoked exactly one host tool through pig's permission hook and returned its unpredictable verification value.
 - Experimental `/agy chat` and `/agy close`: retain the official ACP conversation, display streamed text, and expose only active direct read/find/grep tools with explicitly scoped session grants and one-time ACP approval deduplication. Pig hooks still run. Do not expose model-only codemode or write/shell tools; keep native agy permissions distinct. Interactive read verified by the developer in a live terminal.
@@ -17,3 +18,8 @@
 - `/agy on` and `/agy off` switch ordinary interactive input to/from the same ACP conversation without a pig model call. Keep slash/background prompts separate, reject queued pig input and never fall back after ACP failure. Forward user image attachments when advertised and record their count rather than duplicating their data.
 - Persist the official ACP conversation binding in pig's local session metadata and resume it after reconnecting, with fresh tool-scope approval and MCP connection. ACP-only chats now explicitly persist the pig session file. `/agy close` forgets the binding; forks do not inherit it. Verified real CLI resume without a model prompt and offline restart with conversation/config continuity.
 - `/agy usage` and pig's Usage panel use the official CLI quota JSON on demand, with no background polling. Display ACP-reported context-window state and optional cumulative cost separately from pig's model ledger; unknown values are not estimated. Verified real 1.5.22 quota response.
+- TUI interrupt key and `/agy cancel` stop host tools, send official ACP cancellation, retain partial reply/session when acknowledged, and close an unresponsive connection after five seconds. Live TUI Markdown and tool cards update in place using existing pig rendering components.
+
+### Changed
+
+- Keep pig-agy solely as an official ACP Agent integration; remove the experimental framework-managed Provider path in favor of pig's existing direct Google providers.

@@ -12,6 +12,7 @@ use Pig\CodingAgent\Test\GlobalThemeFixture;
 use Pig\CodingAgent\Theme\Themes;
 use Pig\CodingAgent\Tools\Shell;
 use PigAgy\AcpContextUsage;
+use PigAgy\AcpLiveView;
 use PigAgy\AcpTranscript;
 use PigAgy\AcpTranscriptRenderer;
 
@@ -49,6 +50,34 @@ final class TranscriptTest extends TestCase
             foreach (['Antigravity', 'auto', 'ACP context: 1,200/200,000', 'Read sample.txt', '1 image attachment(s)', 'Visible reasoning', 'pig/read', 'Fixture payload', 'Native observation', 'Final reply', 'Stopped: cancelled'] as $text) {
                 self::assertStringContainsString($text, $rendered);
             }
+        } finally {
+            $this->tearDownGlobalTheme();
+        }
+    }
+
+    public function testLiveNativeComponentsUpdateTheSameToolCardAndMarkdown(): void
+    {
+        $this->setUpGlobalTheme();
+        try {
+            $record = new AcpTranscript('fixture', null, null);
+            $view = new AcpLiveView();
+            $record->update(['sessionUpdate' => 'agent_thought_chunk', 'content' => ['text' => 'Visible live thought']]);
+            $id = $record->hostStart('read', ['path' => 'sample.txt']);
+            $record->hostRunning($id);
+            $view->update($record->liveSnapshot(), expanded: true, hideThinking: false);
+            $before = Shell::sanitize(implode("\n", $view->render(100)));
+            self::assertStringContainsString('Visible live thought', $before);
+            self::assertStringContainsString('pig/read', $before);
+            self::assertStringContainsString('in_progress', $before);
+            $record->hostFinished($id, new AgentToolResult([new TextContent('Fixture tool output')]), 15);
+            $record->update(['sessionUpdate' => 'agent_message_chunk', 'content' => ['text' => '**Live answer**']]);
+            $view->update($record->liveSnapshot(), expanded: true, hideThinking: true);
+            $after = Shell::sanitize(implode("\n", $view->render(100)));
+            self::assertStringNotContainsString('Visible live thought', $after);
+            self::assertStringContainsString('Fixture tool output', $after);
+            self::assertStringContainsString('completed', $after);
+            self::assertStringContainsString('Live answer', $after);
+            self::assertSame(1, substr_count($after, 'pig/read'));
         } finally {
             $this->tearDownGlobalTheme();
         }

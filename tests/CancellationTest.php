@@ -1,0 +1,99 @@
+<?php
+
+declare(strict_types=1);
+
+use PHPUnit\Framework\TestCase;
+use Pig\Agent\Agent;
+use Pig\Agent\AgentOptions;
+use Pig\Async\Async;
+use Pig\CodingAgent\Extensions\CustomToolSet;
+use Pig\CodingAgent\Extensions\ExtensionContext;
+use Pig\CodingAgent\Extensions\ExtensionRunner;
+use Pig\CodingAgent\Extensions\ExtensionUi;
+use Pig\CodingAgent\Session\AgentSession;
+use Pig\CodingAgent\Test\GlobalThemeFixture;
+use Pig\CodingAgent\Theme\Themes;
+use Pig\CodingAgent\Tools\ToolLoadout;
+use Pig\Mcp\Transports\StdioTransport;
+use Pig\Tui\TUI;
+use PigAgy\AcpAgent;
+use PigAgy\AcpClient;
+
+final class CancellationTest extends TestCase
+{
+    use GlobalThemeFixture;
+
+    public function testEscapeCancelsOfficialTurnAndKeepsPartialReplyAndConversation(): void
+    {
+        $this->exercise(false);
+    }
+
+    public function testUnacknowledgedCancellationClosesInsteadOfWaitingIndefinitely(): void
+    {
+        $this->exercise(true);
+    }
+
+    private function exercise(bool $hang): void
+    {
+        $this->setUpGlobalTheme();
+        $root = sys_get_temp_dir() . '/pig-agy-cancel-test-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        $agent = new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(
+            new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-acp.php'], cwd: $cwd), $update, $permission,
+        ));
+        try {
+            $listener = null;
+            $escapes = 0;
+            $ui = $this->createStub(ExtensionUi::class);
+            $tui = $this->createStub(TUI::class);
+            $ui->method('select')->willReturnCallback(static fn ($title, array $choices): string => $choices[1]);
+            $ui->method('onTerminalInput')->willReturnCallback(static function (callable $handler) use (&$listener): Closure {
+                $listener = $handler;
+                return static function () use (&$listener): void { $listener = null; };
+            });
+            $ui->method('setWidget')->willReturnCallback(static function (string $key, mixed $content) use ($tui, &$listener, &$escapes): void {
+                if ($key !== 'agy-response' || !$content instanceof Closure) {
+                    return;
+                }
+                $component = $content($tui, Themes::theme());
+                $lines = implode("\n", $component->render(100));
+                if (str_contains($lines, 'Partial before cancellation') && $listener !== null && $escapes === 0) {
+                    $escapes++;
+                    self::assertSame(['consume' => true], $listener("\x1b"));
+                }
+            });
+            $pig = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
+            $runner = new ExtensionRunner([]);
+            $loadout = new ToolLoadout($pig, $root, ['read'], new CustomToolSet([]), $runner);
+            $loadout->apply();
+            $session = new AgentSession($pig, $root, null, null, $runner, loadout: $loadout);
+            $session->setMode('tui');
+            $ctx = new ExtensionContext($root, ui: $ui, hasUi: true, session: $session);
+            Async::run(function () use ($agent, $ctx, $hang, &$listener, &$escapes): void {
+                try {
+                    if ($hang) {
+                        try {
+                            $agent->prompt('fixture-agent-cancel-hang', $ctx);
+                            self::fail('Cancellation timeout expected');
+                        } catch (RuntimeException $error) {
+                            self::assertStringContainsString('not acknowledged within 5 seconds', $error->getMessage());
+                        }
+                    } else {
+                        $answer = $agent->prompt('fixture-agent-cancel', $ctx);
+                        self::assertSame('cancelled', $answer['stopReason']);
+                        self::assertSame('Partial before cancellation', $answer['text']);
+                        self::assertStringStartsWith('Turn 2:', $agent->prompt('fixture-agent-bash', $ctx)['text']);
+                    }
+                    self::assertSame(1, $escapes);
+                    self::assertNull($listener);
+                    self::assertFalse($agent->cancel());
+                } finally {
+                    $agent->close();
+                }
+            });
+        } finally {
+            rmdir($root);
+            $this->tearDownGlobalTheme();
+        }
+    }
+}

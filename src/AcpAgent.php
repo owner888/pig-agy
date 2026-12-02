@@ -8,11 +8,17 @@ use Closure;
 use Pig\Agent\AgentToolResult;
 use Pig\Ai\ImageContent;
 use Pig\Async\AbortController;
+use Pig\Async\Async;
+use Pig\Async\Loop;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Tools\Paths;
+use Pig\CodingAgent\Theme\Theme;
 use Pig\CodingAgent\Tools\ToolSet;
 use Pig\Codemode\Declarations;
+use Pig\Tui\Keybindings as TuiKeybindings;
+use Pig\Tui\Keys;
+use Pig\Tui\TUI;
 use RuntimeException;
 use Throwable;
 
@@ -25,6 +31,10 @@ final class AcpAgent
     private ?AgentSession $owner = null;
     private ?ExtensionContext $active = null;
     private ?AbortController $abort = null;
+    private ?AbortController $promptAbort = null;
+    private ?string $cancelTimer = null;
+    private bool $cancelRequested = false;
+    private bool $asking = false;
     private ?AcpClient $client = null;
     private ?BridgeServer $server = null;
     private ?string $remoteId = null;
@@ -37,6 +47,8 @@ final class AcpAgent
     private array $configOptions = [];
     private ?AcpContextUsage $usage = null;
     private ?AcpTranscript $transcript = null;
+    private ?AcpLiveView $liveView = null;
+    private ?TUI $liveTui = null;
     private ?string $grantRoot = null;
     /** @var list<string> */
     private array $grantedReads = [];
@@ -56,6 +68,42 @@ final class AcpAgent
     public function usageLine(): ?string
     {
         return $this->usage?->line();
+    }
+
+    /** Stop host tools immediately, then give the official ACP turn a bounded cancellation grace. */
+    public function cancel(string $reason = 'Antigravity cancelled'): bool
+    {
+        if ($this->abort === null || $this->abort->signal->aborted()) {
+            return false;
+        }
+        $this->abort->abort($reason);
+        $client = $this->client;
+        $promptAbort = $this->promptAbort;
+        $id = $this->remoteId;
+        if (!$this->prompting || $client === null || $promptAbort === null || $id === null) {
+            return true;
+        }
+        $this->cancelRequested = true;
+        $this->cancelTimer = Loop::get()->delay(5.0, static fn () => $promptAbort->abort('ACP cancellation was not acknowledged within 5 seconds'));
+        Async::spawn(function () use ($client, $promptAbort, $id): void {
+            if ($this->client !== $client || $this->promptAbort !== $promptAbort) {
+                return;
+            }
+            try {
+                $client->notify('session/cancel', ['sessionId' => $id]);
+            } catch (Throwable $error) {
+                $promptAbort->abort('ACP cancellation failed: ' . $error->getMessage());
+            }
+        });
+        return true;
+    }
+
+    private function clearCancelTimer(): void
+    {
+        if ($this->cancelTimer !== null) {
+            Loop::get()->cancel($this->cancelTimer);
+            $this->cancelTimer = null;
+        }
     }
 
     /** @param list<ImageContent> $images @return array{text: string, stopReason: string, display: array} */
@@ -82,11 +130,34 @@ final class AcpAgent
             $this->transcript = new AcpTranscript($prompt, $model, $thinking, $mode, count($images));
             $ctx->ui->setStatus('agy', 'Antigravity working' . ($model === null ? '' : ' · ' . $model) . ($thinking === null ? '' : ' · ' . $thinking) . ($mode === null ? '' : ' · ' . $mode));
             $ctx->ui->setStatus('agy-usage', $this->usageLine());
-            $result = $this->client->request('session/prompt', [
-                'sessionId' => $this->remoteId,
-                // The only content from pig is the person's raw prompt. No pig persona or replayed history.
-                'prompt' => $content,
-            ], 600, $this->abort->signal);
+            $this->abort->signal->throwIfAborted();
+            $promptAbort = $this->promptAbort = new AbortController();
+            $off = null;
+            if ($ctx->mode() === 'tui') {
+                // The reserved app.interrupt shortcut cannot be overridden by extensions.
+                // A temporary raw-input listener is the supported extension hook instead.
+                $off = $ctx->ui->onTerminalInput(function (string $data): ?array {
+                    $keys = TuiKeybindings::getKeybindings();
+                    $interrupt = $keys instanceof \Pig\CodingAgent\Keybindings ? $keys->matches($data, 'app.interrupt') : Keys::matchesName($data, 'escape');
+                    if (!$interrupt || !$this->prompting) {
+                        return null;
+                    }
+                    $this->cancel();
+                    // A permission dialog also needs its Escape to resolve; do not eat it.
+                    return $this->asking || $this->hostBusy || $this->approvalBusy ? null : ['consume' => true];
+                });
+            }
+            try {
+                $result = $this->client->request('session/prompt', [
+                    'sessionId' => $this->remoteId,
+                    // The only content from pig is the person's raw prompt. No pig persona or replayed history.
+                    'prompt' => $content,
+                ], 600, $promptAbort->signal);
+            } finally {
+                $off?->__invoke();
+                $this->clearCancelTimer();
+                $this->promptAbort = null;
+            }
             $reason = $result['stopReason'] ?? null;
             if (!is_string($reason) || !in_array($reason, ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'], true)) {
                 throw new RuntimeException('ACP returned an invalid stop reason');
@@ -131,7 +202,7 @@ final class AcpAgent
             if ($value === null || !in_array($value, $choices, true)) {
                 return ['ok' => false, 'message' => 'Value is not offered by this ACP session.'];
             }
-            $config = $this->applyConfig($category, $config, $value);
+            $config = $this->applyConfig($category, $value);
             foreach ($config['options'] as $option) {
                 if (($option['value'] ?? null) === $value && is_string($option['name'] ?? null)) {
                     return ['ok' => true, 'message' => 'Antigravity ' . $config['name'] . ': ' . $option['name'] . ' [' . $value . ']'];
@@ -141,35 +212,15 @@ final class AcpAgent
         });
     }
 
-    private function applyConfig(string $category, array $config, string $value): array
+    private function applyConfig(string $category, string $value): array
     {
-        $this->abort->signal->throwIfAborted();
-        if ($value === $config['currentValue']) {
-            return $config;
-        }
-        $reply = $this->client->request('session/set_config_option', ['sessionId' => $this->remoteId, 'configId' => $config['id'], 'value' => $value], signal: $this->abort->signal);
-        if (!is_array($reply['configOptions'] ?? null)) {
-            throw new RuntimeException('ACP did not return updated session configuration');
-        }
-        // The model choice can change the available thinking levels. Use the full new catalog.
-        $this->configOptions = $reply['configOptions'];
-        $updated = $this->config($category);
-        if ($updated === null || $updated['currentValue'] !== $value) {
-            throw new RuntimeException('ACP did not confirm the selected value');
-        }
-        return $updated;
+        $this->configOptions = AcpSessionConfig::set($this->client, $this->remoteId, $this->configOptions, $category, $value, $this->abort->signal);
+        return $this->config($category) ?? throw new RuntimeException('ACP did not return the selected configuration');
     }
 
     private function config(string $category): ?array
     {
-        foreach ($this->configOptions as $config) {
-            if (is_array($config) && ($config['category'] ?? null) === $category && ($config['type'] ?? null) === 'select'
-                && is_string($config['id'] ?? null) && is_string($config['name'] ?? null) && is_string($config['currentValue'] ?? null)
-                && is_array($config['options'] ?? null)) {
-                return $config;
-            }
-        }
-        return null;
+        return AcpSessionConfig::find($this->configOptions, $category);
     }
 
     /** Share lifecycle, authorization and shutdown between prompts and session configuration. */
@@ -187,7 +238,7 @@ final class AcpAgent
         $this->owner = $ctx->session;
         $this->active = $ctx;
         $controller = $this->abort = new AbortController();
-        $listener = $ctx->signal?->onAbort(static fn (string $reason) => $controller->abort($reason));
+        $listener = $ctx->signal?->onAbort(fn (string $reason) => $this->cancel($reason));
         $this->transcript = null;
         $this->hostApproval = null;
         try {
@@ -235,12 +286,17 @@ final class AcpAgent
             $this->abort = null;
             $this->hostApproval = null;
             $this->prompting = false;
+            $this->cancelRequested = false;
+            $this->promptAbort = null;
+            $this->clearCancelTimer();
             $this->transcript = null;
             $ctx->ui->setStatus('agy', null);
             if ($this->client === null) {
                 $ctx->ui->setStatus('agy-usage', null);
             }
             $ctx->ui->setWidget('agy-response', null);
+            $this->liveView = null;
+            $this->liveTui = null;
         }
     }
 
@@ -284,7 +340,7 @@ final class AcpAgent
         // Use only the mode the official server advertises. Never synthesize permission replies.
         $mode = $this->config('mode');
         if ($mode !== null && in_array(self::DEFAULT_ACP_MODE, array_column($mode['options'], 'value'), true)) {
-            $this->applyConfig('mode', $mode, self::DEFAULT_ACP_MODE);
+            $this->applyConfig('mode', self::DEFAULT_ACP_MODE);
         } else {
             $this->active?->ui->notify('ACP does not offer auto mode; retaining the server mode' . ($mode === null ? '.' : ': ' . $mode['currentValue']), 'warning');
         }
@@ -483,7 +539,12 @@ final class AcpAgent
     private function ask(ExtensionContext $ctx, string $title, string $details): bool
     {
         // A confirm() dialog puts Yes first. Here Enter alone must not grant an external action.
-        return $ctx->ui->select($title . "\n" . $details, ['Reject', 'Allow once'], 60_000, 'permission') === 'Allow once';
+        $this->asking = true;
+        try {
+            return $ctx->ui->select($title . "\n" . $details, ['Reject', 'Allow once'], 60_000, 'permission') === 'Allow once';
+        } finally {
+            $this->asking = false;
+        }
     }
 
     private function update(array $params): void
@@ -509,8 +570,27 @@ final class AcpAgent
 
     private function refreshPreview(): void
     {
-        if ($this->active !== null && $this->prompting && $this->transcript !== null) {
-            $this->active->ui->setWidget('agy-response', $this->transcript->previewLines());
+        $ctx = $this->active;
+        if ($ctx === null || !$this->prompting || $this->transcript === null) {
+            return;
+        }
+        if ($ctx->mode() !== 'tui') {
+            $ctx->ui->setWidget('agy-response', $this->transcript->previewLines());
+            return;
+        }
+        $snapshot = $this->transcript->liveSnapshot();
+        $expanded = $ctx->ui->getToolsExpanded();
+        $hideThinking = $ctx->session?->settings()?->hideThinking() ?? false;
+        if ($this->liveView === null) {
+            $view = $this->liveView = new AcpLiveView();
+            $view->update($snapshot, $expanded, $hideThinking);
+            $ctx->ui->setWidget('agy-response', function (TUI $tui, Theme $theme) use ($view): AcpLiveView {
+                $this->liveTui = $tui;
+                return $view;
+            });
+        } else {
+            $this->liveView->update($snapshot, $expanded, $hideThinking);
+            $this->liveTui?->requestRender();
         }
     }
 
@@ -528,8 +608,10 @@ final class AcpAgent
     {
         $client = $this->client;
         $id = $this->remoteId;
-        $cancel = $this->active !== null;
+        $cancel = $this->active !== null && !$this->cancelRequested;
         $this->abort?->abort('Antigravity session closed');
+        $this->promptAbort?->abort('Antigravity session closed');
+        $this->clearCancelTimer();
         $this->client = null;
         $this->remoteId = null;
         $this->owner = null;

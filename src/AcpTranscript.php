@@ -132,7 +132,22 @@ final class AcpTranscript
         $this->tools[$id]['durationMs'] = $durationMs;
     }
 
-    /** Live widget is deliberately bounded; complete response stays in the final record. */
+    /** Bounded live rendering data; stable tool keys allow existing TUI cards to be updated. */
+    public function liveSnapshot(): array
+    {
+        $tools = array_slice($this->tools, -3, preserve_keys: true);
+        foreach ($tools as &$tool) {
+            $tool['input'] = self::preview($tool['input'], 240);
+            $tool['output'] = self::preview($tool['output'], 300);
+            if (isset($tool['nested'])) {
+                $tool['nested'] = array_slice($tool['nested'], -4);
+            }
+        }
+        unset($tool);
+        return ['text' => self::preview($this->text, 1800, tail: true), 'thought' => self::preview($this->thought, 800, tail: true), 'tools' => $tools];
+    }
+
+    /** Live widget fallback for RPC/Web is deliberately bounded. */
     public function previewLines(): array
     {
         $lines = [];

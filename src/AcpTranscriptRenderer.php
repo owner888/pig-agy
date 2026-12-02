@@ -54,25 +54,8 @@ final class AcpTranscriptRenderer
             if (!is_array($tool) || !is_string($tool['name'] ?? null) || !is_string($tool['status'] ?? null)) {
                 continue;
             }
-            $source = ($tool['source'] ?? null) === 'pig' ? 'pig' : 'agy';
-            // Prefixing the name keeps native edit/bash-specific rendering out of observed ACP
-            // actions. Rendering a record never reads a file or performs the original action.
-            $name = $source . '/' . Shell::sanitize($tool['name']);
-            $args = is_string($tool['input'] ?? null) && $tool['input'] !== '' ? ['input' => Shell::sanitize($tool['input'])] : [];
-            $card = new ToolExecutionComponent($name, $args, outputPad: $options->outputPad);
-            $status = Shell::sanitize($tool['status']);
-            $result = 'Status: ' . $status;
-            if (is_string($tool['output'] ?? null) && $tool['output'] !== '') {
-                $result .= "\n" . Shell::sanitize($tool['output']);
-            }
-            foreach (is_array($tool['nested'] ?? null) ? $tool['nested'] : [] as $call) {
-                if (is_array($call) && is_string($call['name'] ?? null) && is_string($call['status'] ?? null)) {
-                    $result .= "\n  " . Shell::sanitize($call['name'] . ': ' . $call['status']);
-                }
-            }
-            $duration = is_int($tool['durationMs'] ?? null) ? $tool['durationMs'] : null;
-            $card->updateResult(new AgentToolResult([new TextContent($result)]), failed: $status !== 'completed', durationMs: $duration);
-            $card->setExpanded($options->expanded);
+            $card = self::card($tool, $options->outputPad);
+            self::updateCard($card, $tool, $options->expanded);
             $box->addChild($card);
         }
         $box->addChild(new Spacer(1));
@@ -82,5 +65,33 @@ final class AcpTranscriptRenderer
             $box->addChild(new Text($theme->fg('warning', Shell::sanitize('Stopped: ' . $data['stopReason'])), $options->outputPad, 0));
         }
         return $box;
+    }
+
+    public static function card(array $tool, int $outputPad = 1): ToolExecutionComponent
+    {
+        $source = ($tool['source'] ?? null) === 'pig' ? 'pig' : 'agy';
+        // Prefixing the name keeps native edit/bash-specific rendering out of observed ACP
+        // actions. Rendering a record never reads a file or performs the original action.
+        $name = $source . '/' . Shell::sanitize($tool['name']);
+        $args = is_string($tool['input'] ?? null) && $tool['input'] !== '' ? ['input' => Shell::sanitize($tool['input'])] : [];
+        return new ToolExecutionComponent($name, $args, outputPad: $outputPad);
+    }
+
+    public static function updateCard(ToolExecutionComponent $card, array $tool, bool $expanded, bool $live = false): void
+    {
+        $status = Shell::sanitize($tool['status']);
+        $result = 'Status: ' . $status;
+        if (is_string($tool['output'] ?? null) && $tool['output'] !== '') {
+            $result .= "\n" . Shell::sanitize($tool['output']);
+        }
+        foreach (is_array($tool['nested'] ?? null) ? $tool['nested'] : [] as $call) {
+            if (is_array($call) && is_string($call['name'] ?? null) && is_string($call['status'] ?? null)) {
+                $result .= "\n  " . Shell::sanitize($call['name'] . ': ' . $call['status']);
+            }
+        }
+        $duration = is_int($tool['durationMs'] ?? null) ? $tool['durationMs'] : null;
+        $partial = $live && in_array($status, ['pending', 'in_progress'], true);
+        $card->updateResult(new AgentToolResult([new TextContent($result)]), failed: !$partial && $status !== 'completed', partial: $partial, durationMs: $duration);
+        $card->setExpanded($expanded);
     }
 }

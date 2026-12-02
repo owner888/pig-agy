@@ -5,7 +5,6 @@ declare(strict_types=1);
 // No network access except the ephemeral loopback bridge provided in session/new.
 $server = null;
 $permissionRequest = null;
-$authenticatedProvider = false;
 $conversationTurns = 0;
 $model = 'fixture-fast';
 $thinking = 'low';
@@ -71,21 +70,21 @@ while (($line = fgets(STDIN)) !== false) {
         case 'initialize':
             reply(['id' => $msg['id'], 'result' => ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['systemPrompt' => new stdClass(), 'close' => new stdClass(), 'resume' => new stdClass()], 'promptCapabilities' => ['image' => true]], 'authMethods' => [['id' => 'gemini-api-key'], ['id' => 'oauth-personal']]]]);
             break;
-        case 'authenticate':
-            $authenticatedProvider = ($msg['params']['methodId'] ?? null) === 'gemini-api-key';
-            reply($authenticatedProvider ? ['id' => $msg['id'], 'result' => new stdClass()] : ['id' => $msg['id'], 'error' => ['code' => -32000, 'message' => 'Fixture authentication refused']]);
-            break;
         case 'session/new':
             $conversationTurns = 0;
             $model = 'fixture-fast';
             $thinking = 'low';
             $executionMode = 'default';
             $fixtureCwd = $msg['params']['cwd'];
-            if (isset($msg['params']['systemPrompt']) && !$authenticatedProvider) {
-                reply(['id' => $msg['id'], 'error' => ['code' => -32000, 'message' => 'Fixture requires explicit API authentication']]);
+            if (isset($msg['params']['systemPrompt']) || isset($msg['params']['_meta']['antigravity']['systemPrompt'])) {
+                reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Interactive Agent must preserve the official system prompt']]);
                 break;
             }
-            $server = $msg['params']['mcpServers'][0];
+            $server = $msg['params']['mcpServers'][0] ?? null;
+            if ($server === null) {
+                reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'configOptions' => configOptions($model, $thinking, $executionMode)]]);
+                break;
+            }
             $unauthorized = mcp($server, 'tools/list', authenticated: false);
             $init = mcp($server, 'initialize', ['protocolVersion' => '2025-03-26']);
             $tools = mcp($server, 'tools/list');
@@ -142,6 +141,19 @@ while (($line = fgets(STDIN)) !== false) {
             break;
         case 'session/prompt':
             $prompt = $msg['params']['prompt'][0]['text'] ?? '';
+            if (in_array($prompt, ['fixture-agent-cancel', 'fixture-agent-cancel-hang'], true)) {
+                $conversationTurns++;
+                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => 'Partial before cancellation']]]]);
+                $cancel = json_decode(fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
+                if (($cancel['method'] ?? null) !== 'session/cancel' || ($cancel['params']['sessionId'] ?? null) !== 'fixture-session') {
+                    reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Expected ACP cancellation']]);
+                    break;
+                }
+                if ($prompt === 'fixture-agent-cancel') {
+                    reply(['id' => $msg['id'], 'result' => ['stopReason' => 'cancelled']]);
+                }
+                break;
+            }
             if ($prompt === 'fixture-agent-image') {
                 $blocks = $msg['params']['prompt'];
                 if (count($blocks) !== 2 || ($blocks[1]['type'] ?? null) !== 'image' || ($blocks[1]['mimeType'] ?? null) !== 'image/png' || ($blocks[1]['data'] ?? null) !== 'aW1hZ2UtZml4dHVyZQ==') {
@@ -155,7 +167,7 @@ while (($line = fgets(STDIN)) !== false) {
                 break;
             }
             if (str_starts_with($prompt, 'fixture-agent-')) {
-                if ($authenticatedProvider || count($msg['params']['prompt']) !== 1) {
+                if (count($msg['params']['prompt']) !== 1) {
                     reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Agent mode must send just the raw user prompt']]);
                     break;
                 }
@@ -226,14 +238,8 @@ while (($line = fgets(STDIN)) !== false) {
                 reply(['id' => $msg['id'], 'result' => ['stopReason' => 'end_turn']]);
                 break;
             }
-            $provider = $prompt === 'fixture-provider';
-            if ($provider) {
-                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_thought_chunk', 'content' => ['type' => 'text', 'text' => 'fixture thinking']]]]);
-                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call', 'toolCallId' => 'native-display-only', 'title' => 'Observation']]]);
-            }
             $result = mcp($server, 'tools/call', ['name' => 'fixture_echo', 'arguments' => ['text' => '你好']]);
-            $text = $provider ? ($result['body']['result']['content'][0]['text'] ?? 'missing tool response') : 'done';
-            reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => $text]]]]);
+            reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => 'done']]]]);
             reply(['id' => $msg['id'], 'result' => ['stopReason' => 'end_turn', 'tool' => $result['body']]]);
             break;
         case 'permission':

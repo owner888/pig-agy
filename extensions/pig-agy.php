@@ -21,7 +21,9 @@ require_once __DIR__ . '/../src/AcpContextUsage.php';
 require_once __DIR__ . '/../src/AgyUsage.php';
 require_once __DIR__ . '/../src/AcpTranscript.php';
 require_once __DIR__ . '/../src/AcpTranscriptRenderer.php';
+require_once __DIR__ . '/../src/AcpLiveView.php';
 require_once __DIR__ . '/../src/AcpBinding.php';
+require_once __DIR__ . '/../src/AcpSessionConfig.php';
 require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
 
@@ -29,7 +31,7 @@ return static function (ExtensionApi $pig): void {
     $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, AcpTranscriptRenderer::render(...));
     // Official CLI quota, queried only from /usage or /agy usage, not a periodic footer poll.
     $pig->registerUsage('agy-cli', ['en' => 'Antigravity CLI', 'zh-CN' => 'Antigravity CLI'], AgyUsage::fetch(...), status: false);
-    // Interactive Agent mode is separate from the still-gated model Provider prototype.
+    // The official Antigravity harness owns the Agent and its conversation.
     $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission): AcpClient => new AcpClient(
         new StdioTransport(getenv('AGY_BIN') ?: 'agy', ['acp', '--process-per-session', '--sandbox'], cwd: $workspace),
         $update,
@@ -84,6 +86,10 @@ return static function (ExtensionApi $pig): void {
             }
             return;
         }
+        if ($args === 'cancel') {
+            $ctx->ui->notify($agent->cancel() ? 'Antigravity cancellation requested.' : 'No active Antigravity turn.');
+            return;
+        }
         if ($args === 'off' || $args === 'close') {
             try {
                 $router->disable($ctx);
@@ -128,7 +134,7 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | model [id] | thinking [level] | mode [value] | usage | close | doctor [session]');
+            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | cancel | model [id] | thinking [level] | mode [value] | usage | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';
@@ -140,7 +146,7 @@ return static function (ExtensionApi $pig): void {
             $http = ($caps['mcpCapabilities']['http'] ?? false) === true;
             $append = isset($caps['sessionCapabilities']['systemPrompt']) || ($caps['_meta']['antigravity']['systemPrompt']['append'] ?? false) === true;
             $version = $result['agentInfo']['version'] ?? '-';
-            $ctx->ui->notify("ACP v1 ready ({$version}); HTTP MCP: " . ($http ? 'supported' : 'not advertised') . '; system append: ' . ($append ? 'supported' : 'not advertised') . '. Provider not enabled.');
+            $ctx->ui->notify("ACP v1 ready ({$version}); HTTP MCP: " . ($http ? 'supported' : 'not advertised') . '; system append: ' . ($append ? 'supported' : 'not advertised') . '.');
             if ($args === 'doctor session') {
                 // No credentials, host tools or model prompt are sent by this diagnostic.
                 $session = $client->request('session/new', ['cwd' => sys_get_temp_dir(), 'mcpServers' => []], signal: $ctx->signal);

@@ -5,10 +5,9 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
 
 - Reuse pig's async transport and tool pipeline. No new dependencies or changes to pig core.
 - Never obtain Google tokens, impersonate clients, change accounts, or retry account refusals.
-- Do not enable a live provider until native agy tool permissions are verified on a real CLI.
-- A framework-managed Provider requires explicit API or Agent Platform authentication; never fall
-  back to cached consumer OAuth. Subscription integration must keep the unmodified Antigravity
-  harness as the agent, using supported ACP/MCP interfaces (Antigravity Terms, section 6).
+- Keep the unmodified Antigravity harness as the agent, using supported ACP/MCP interfaces
+  (Antigravity Terms, section 6). Do not register it as a raw model Provider. For direct Gemini API
+  or Agent Platform access, use pig's existing Google providers.
 - An MCP catalog is not authorization: check the current allowed tools on every invocation.
   Never execute a native agy tool again in pig. ACP permission requests always require an operator;
   local host grants must be explicit and scoped, or match an approved one-time ACP request exactly.

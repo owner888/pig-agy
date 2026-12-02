@@ -6,18 +6,18 @@
 
 ## 当前阶段
 
-当前包含实验性交互式 ACP Agent 模式及经过离线测试的 `StreamApi` Provider 适配器，**尚未注册可选择的模型 Provider**。Agent 模式仅在操作者执行 `/agy chat`、配置命令，或明确开启 `/agy on` 后发送普通输入并确认新会话时启动 agy。Provider 仍须先验证真实 agy 原生工具权限限制（包括 pig 禁用所有工具的情况），才会开放注册。
+当前提供交互式 ACP Agent 集成，**不是模型 Provider**。仅在操作者执行 `/agy chat`、配置命令，或明确开启 `/agy on` 后发送普通输入并确认新会话时启动官方 agy。
 
 - 复用 pig 的异步 JSON-RPC stdio 传输实现 ACP。
 - 临时本地回环 HTTP MCP 服务需要认证，仅发布当前允许的工具，调用时再次校验可用性。
-- Provider 挂起 MCP 调用，输出正常的 pig `ToolCall`，再使用匹配的 `ToolResultMessage` 恢复原 ACP 请求。Agent Loop 正常记录工具卡片并应用权限 Hooks；不会在 pig 中重复执行 ACP 原生工具通知。
-- Provider 适配器支持流式文本、思考内容、图片输入能力检查及明确的取消操作。API 认证原型在每个新用户轮次中重放可见历史。独立的交互式 Agent 模式保留跨轮次的原生 ACP 会话，并使用其声明的模型和思考等级选项；Provider 的模型发现和精确用量统计仍待实现。暂不支持并行 MCP 调用。
+- 官方 Agent 保留原生会话、模型和思考等级选项。pig 仅通过现有可调用工具流程及权限 Hooks 执行宿主 MCP 请求，不在 pig 中重复执行观察到的 ACP 原生工具通知。
+- 支持流式文本及思考、图片输入能力检查、明确取消、ACP 会话持久化绑定以及官方额度查询。暂不支持并行 MCP 调用。
 - 仅返回模型可见的文本和图片，不发送 UI 细节或仅供程序访问的结构化结果。
 - ACP 权限请求默认取消。显式 UI 回调只能选择服务端提供的一次性选项，不允许持久批准。这**不代表**所有 agy 原生工具已受限制。
 
 ## Google 服务边界
 
-现行 [Antigravity 服务条款第 6 节](https://antigravity.google/terms)及 [FAQ](https://antigravity.google/docs/faq) 允许通过受支持的接口运行未经修改的 Agent，包括 ACP UI、Headless 委托及标准 MCP 工具；禁止将其变成外部 Agent Loop 的裸模型代理。因此 Provider 原型要求明确使用 `gemini-api-key` 或 `agent-platform` 认证，不会回退到缓存的个人 OAuth。另见 [Google 对 Provider 型集成的说明](https://github.com/google-antigravity/antigravity-cli/issues/1701)。订阅 Agent 模式保留 Antigravity 的实际 Agent 角色、原生会话历史及权限，而非替换其系统身份或当作推理后端。
+现行 [Antigravity 服务条款第 6 节](https://antigravity.google/terms)及 [FAQ](https://antigravity.google/docs/faq) 允许通过受支持的接口运行未经修改的 Agent，包括 ACP UI、Headless 委托及标准 MCP 工具；禁止将其变成外部 Agent Loop 的裸模型代理。pig-agy 保留 Antigravity 的实际 Agent 角色、原生会话历史及权限，而非替换其系统身份或当作推理后端。如需直接访问 Gemini API 或 Agent Platform，请使用 pig 已有的 Google Provider。另见 [Google 对 Provider 型集成的说明](https://github.com/google-antigravity/antigravity-cli/issues/1701)。
 
 ## 交互式 Agent 模式
 
@@ -31,11 +31,14 @@
 /agy on
 使用 pig 的 read 工具读取 README.md 并总结。
 继续介绍其中的功能。
+/agy cancel
 /agy off
 /agy close
 ```
 
-`/agy on` 将普通交互输入切换至 Antigravity，底部状态明确显示当前路由。`/agy off` 恢复 pig 并保留空闲的 ACP 会话；`/agy close` 则关闭会话、忘记绑定并禁用路由。该开关仅在当前会话有效，默认关闭。pig 的斜杠命令及扩展生成的后台输入不转发，不将普通 pig 排队消息发给 ACP，ACP 请求失败也不会回退到 pig 模型。`/agy chat <prompt>` 仍可单次发送，不带提示词则打开编辑器。仅在服务端声明支持图片输入时原样转发用户附件，展示记录保存图片数量，不重复保存 base64。每次请求只将用户原始消息发送给同一个官方 ACP 会话，不重放 pig 系统提示词或历史，不调用 pig 模型。扩展提供实时回复、思考及工具状态预览。在 TUI 中，完成的轮次会保存为仅用于展示的自定义消息，包含用户提示词、模型及思考等级、Markdown 回答和 pig 风格工具卡片；模型内容为空，不进入其他 pig 模型上下文。官方 CLI 保留自己的 ACP 历史。原生 ACP 工具事件只用于展示，pig MCP 工具卡片来自实际宿主执行，不重放事件执行工具。宿主输出为有限长度预览，包含 codemode 嵌套调用状态；不重复保存 agy 原生工具的原始参数或结果。RPC/Web 暂时使用文本及状态通知，因为其不渲染 PHP 自定义消息组件。关闭、切换或重新加载 pig 会话时，会关闭子进程及工具桥，不清除已保存的绑定。开始普通 pig 模型轮次时，将取消运行中的 ACP 轮次。
+`/agy on` 将普通交互输入切换至 Antigravity，底部状态明确显示当前路由。`/agy off` 恢复 pig 并保留空闲的 ACP 会话；`/agy close` 则关闭会话、忘记绑定并禁用路由。该开关仅在当前会话有效，默认关闭。pig 的斜杠命令及扩展生成的后台输入不转发，不将普通 pig 排队消息发给 ACP，ACP 请求失败也不会回退到 pig 模型。`/agy chat <prompt>` 仍可单次发送，不带提示词则打开编辑器。仅在服务端声明支持图片输入时原样转发用户附件，展示记录保存图片数量，不重复保存 base64。每次请求只将用户原始消息发送给同一个官方 ACP 会话，不重放 pig 系统提示词或历史，不调用 pig 模型。扩展在 TUI 中复用原生 Markdown 和工具卡片组件实时展示有限长度的回复、思考及工具状态（RPC/Web 使用文本及状态回退）。在 TUI 中，完成的轮次会保存为仅用于展示的自定义消息，包含用户提示词、模型及思考等级、Markdown 回答和 pig 风格工具卡片；模型内容为空，不进入其他 pig 模型上下文。官方 CLI 保留自己的 ACP 历史。原生 ACP 工具事件只用于展示，pig MCP 工具卡片来自实际宿主执行，不重放事件执行工具。宿主输出为有限长度预览，包含 codemode 嵌套调用状态；不重复保存 agy 原生工具的原始参数或结果。RPC/Web 暂时使用文本及状态通知，因为其不渲染 PHP 自定义消息组件。关闭、切换或重新加载 pig 会话时，会关闭子进程及工具桥，不清除已保存的绑定。开始普通 pig 模型轮次时，将取消运行中的 ACP 轮次。
+
+TUI 中运行 ACP 提示时，按 pig 正常的中断键（默认 Esc）即可取消，也可以在交互界面执行 `/agy cancel`。立即停止宿主工具，并向官方 ACP 发送 `session/cancel` 通知。服务端确认取消后，保留部分回复、工具状态及已有会话；五秒内未确认则关闭连接，已保存的绑定仍可用于之后明确恢复。权限对话框仍能收到 Esc 并关闭，不自动重试请求。
 
 ### 恢复 ACP 会话
 
@@ -80,6 +83,18 @@ pig 默认注册的 codemode 未激活且为 `model-only`。需要通过 ACP 调
 
 ACP 返回 `usage_update` 时，pig-agy 在独立状态栏显示最近一次报告的上下文使用量（`used / size`），并在完成的 TUI 记录中保留该值；只有 ACP 明确报告金额和币种时才显示累计成本。这不是 pig 自身的 Token 账本或单轮计费，不混入其统计；没有报告值时不进行估算。`/agy usage` 也会显示已有的 ACP 上下文报告。`/agy off` 或 `/agy close` 清除独立指示器。
 
+## 安装
+
+按照[官方说明](https://antigravity.google/download/)安装 Antigravity CLI，并在官方界面登录。使用当前版本的 pig 安装扩展：
+
+```sh
+pig install git:github.com/owner888/pig-agy
+```
+
+安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定首个实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.0`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
+
+恢复已保存的 pig 会话后执行 `/agy on`，即可重新连接其官方 ACP 会话。之前仅使用普通 pig 模型、没有 ACP 绑定的长对话不会自动重放给 Antigravity，而会开启独立 ACP 会话。
+
 ## 本地诊断
 
 按照 [Google 官方说明](https://antigravity.google/download/) 安装 CLI，必要时在官方界面登录。从当前目录加载扩展：
@@ -110,13 +125,13 @@ php scripts/probe-tool.php --live
 相邻目录有包含开发依赖的 pig 源码时执行：
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/ProviderTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php tests/CancellationTest.php
 ```
 
-可用 `PIG_DIR` 指定其他 pig 源码目录。测试启动真实 PHP 模拟 ACP 子进程，连接本地 MCP 桥，发现并执行模拟 echo 工具，返回文本和思考事件。Provider 测试使用真实 pig Agent Loop 及 `tool_call` 权限 Hook。另测试禁用工具、非法参数、无认证请求、工具结果不匹配、取消、进程退出，以及明确使用 API 认证且不回退个人 OAuth。Agent 模式测试使用临时项目中的真实 pig 读取及搜索工具，验证同一 ACP 会话的多轮提示、动态模型、思考等级及执行模式选择和更新、范围授权、单次授权凭证、项目外及符号链接的拒绝、宿主 Hooks 和动态禁用工具；未安装 fd/rg 时验证原工具的正常缺失依赖错误。会话展示测试验证原生事件与宿主卡片去重、不完整状态处理、实际 TUI 渲染以及不进入 pig 模型上下文。输入路由测试验证显式开启、原始文本与图片转发、斜杠及后台输入排除，以及拒绝后不回退到其他模型。恢复测试重新打开真实 pig 会话文件，在两次模拟 ACP 子进程间恢复会话，保留执行模式、刷新工具桥并拒绝跨会话绑定或恢复失败后的隐式新建。用量测试覆盖官方额度格式、未知重置时间、实际 ACP 上下文更新及缺失费用；真实 CLI 额度获取也已独立验证。不需要账号或模型请求。
+可用 `PIG_DIR` 指定其他 pig 源码目录。测试启动真实 PHP 模拟 ACP 子进程，连接本地 MCP 桥，发现并执行模拟 echo 工具，返回文本和思考事件。另测试真实 `tool_call` 权限 Hook、禁用工具、非法参数、无认证请求、取消及进程退出。Agent 模式测试使用临时项目中的真实 pig 读取及搜索工具，验证同一 ACP 会话的多轮提示、动态模型、思考等级及执行模式选择和更新、范围授权、单次授权凭证、项目外及符号链接的拒绝、宿主 Hooks 和动态禁用工具；未安装 fd/rg 时验证原工具的正常缺失依赖错误。会话展示测试验证原生事件与宿主卡片去重、不完整状态处理、实际 TUI 渲染以及不进入 pig 模型上下文。输入路由测试验证显式开启、原始文本与图片转发、斜杠及后台输入排除，以及拒绝后不回退到其他模型。恢复测试重新打开真实 pig 会话文件，在两次模拟 ACP 子进程间恢复会话，保留执行模式、刷新工具桥并拒绝跨会话绑定或恢复失败后的隐式新建。用量测试覆盖官方额度格式、未知重置时间、实际 ACP 上下文更新及缺失费用；真实 CLI 额度获取也已独立验证。不需要账号或模型请求。
 
-## 开放 Provider 前
+## 验证与限制
 
-已登录 CLI 上的 ACP/MCP 合成工具完整链路已验证通过，范围授权及去重修改后，开发者另开终端实际验证了交互式 `/agy chat` 使用 pig read 工具。原生工具权限边界及其他宿主工具仍需单独进行真实验证。API 认证 Provider 还需实现模型发现和精确用量统计。Agent 模式的 codemode 嵌套读取也已在真实交互终端验证：开发者报告了文件总结，官方 ACP 日志确认了 codemode 的批准调用。其他启用工具仍需进行真实验证。订阅 ACP 客户端必须保留 Antigravity 的 Agent Loop 和受支持的权限语义，两种接入均不得绕过 pig 权限或 Google 服务限制。
+已登录 CLI 上的 ACP/MCP 合成工具完整链路已验证通过。开发者也在真实终端验证了交互式读取、codemode 嵌套读取及普通输入路由。原生工具权限边界、其他宿主工具及完整 Web UI 渲染仍需单独验证。本扩展不注册底层模型 Provider，也不绕过 pig 权限或 Google 服务限制。
 
 参考：[Antigravity ACP](https://antigravity.google/docs/cli/acp/)、[ACP 会话协议](https://agentclientprotocol.com/protocol/session-setup)、[Antigravity MCP](https://antigravity.google/docs/mcp/)。

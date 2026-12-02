@@ -8,7 +8,6 @@ use Closure;
 use Pig\Agent\AgentToolResult;
 use Pig\Ai\ImageContent;
 use Pig\Ai\TextContent;
-use Pig\Ai\ToolResultMessage;
 use Pig\Ai\Utils\JsonSchema;
 use Pig\Mcp\Protocol\JsonRpc;
 use Pig\CodingAgent\Extensions\ExtensionContext;
@@ -21,13 +20,13 @@ final class ToolBridge
 {
     /**
      * @param Closure(): list<array{name:string, description:string, parameters:array, active:bool}> $catalog
-     * @param Closure(string, array): (AgentToolResult|ToolResultMessage) $execute The host's gated executor or provider round trip.
-     * @param list<string>|Closure(): list<string> $allow Explicit allowance, refreshed on each request.
+     * @param Closure(string, array): AgentToolResult $execute The host's gated executor.
+     * @param list<string> $allow Explicit allowance, intersected with the live catalog on each request.
      */
     public function __construct(
         private readonly Closure $catalog,
         private readonly Closure $execute,
-        private readonly array|Closure $allow,
+        private readonly array $allow,
     ) {
     }
 
@@ -47,9 +46,8 @@ final class ToolBridge
     private function tools(): array
     {
         $tools = [];
-        $allow = $this->allow instanceof Closure ? ($this->allow)() : $this->allow;
         foreach (($this->catalog)() as $tool) {
-            if ($tool['active'] && in_array($tool['name'], $allow, true)) {
+            if ($tool['active'] && in_array($tool['name'], $this->allow, true)) {
                 $tools[$tool['name']] = $tool;
             }
         }
@@ -115,7 +113,7 @@ final class ToolBridge
                         };
                     }, $result->content);
                     // UI details and structured data not shown to pig's model stay private.
-                    return McpDispatcher::result($id, ['content' => $content, ...($result instanceof ToolResultMessage && $result->isError ? ['isError' => true] : [])]);
+                    return McpDispatcher::result($id, ['content' => $content]);
                 } catch (Throwable $error) {
                     return McpDispatcher::result($id, ['isError' => true, 'content' => [['type' => 'text', 'text' => $error->getMessage()]]]);
                 }
