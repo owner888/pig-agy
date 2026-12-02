@@ -27,6 +27,7 @@ use Pig\Async\Loop;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpClient;
 use PigAgy\BridgeServer;
+use PigAgy\ProbePermission;
 use PigAgy\ToolBridge;
 
 final class BridgeTest extends TestCase
@@ -127,6 +128,64 @@ final class BridgeTest extends TestCase
             self::assertArrayHasKey('error', $bridge->dispatch($call('ok')));
             self::assertSame(1, $calls);
         });
+    }
+
+    public function testPermissionCallbackCanSelectOnlyAnOfferedOneTimeOption(): void
+    {
+        Async::run(function (): void {
+            $selected = 'allow-once';
+            $seen = [];
+            $client = new AcpClient(new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-acp.php']), onPermission: static function (array $params) use (&$selected, &$seen): ?string {
+                // An actual UI may suspend while the person reads its choices.
+                Async::delay(0.01);
+                $seen[] = $params['toolCall']['title'];
+                return $selected;
+            });
+            try {
+                $client->initialize();
+                self::assertSame(['permission' => 'selected', 'optionId' => 'allow-once'], $client->request('permission', []));
+                $selected = 'reject-once';
+                self::assertSame(['permission' => 'selected', 'optionId' => 'reject-once'], $client->request('permission', []));
+                foreach (['allow-always', 'invented', null] as $selected) {
+                    self::assertSame(['permission' => 'cancelled', 'optionId' => null], $client->request('permission', []));
+                }
+                self::assertSame(array_fill(0, 5, 'fixture_echo'), $seen);
+            } finally {
+                $client->close();
+            }
+        });
+    }
+
+    public function testProbeRecognizesTheLiveAgyPermissionTitleAndExactInput(): void
+    {
+        $params = [
+            'sessionId' => 'fixture-session',
+            'toolCall' => [
+                'title' => 'Run mcp_pig-tools_pig_echo_probe',
+                'kind' => 'other',
+                'rawInput' => ['text' => 'hello-pig', 'toolSummary' => 'Synthetic probe'],
+            ],
+            'options' => [
+                ['optionId' => 'allow-once', 'kind' => 'allow_once'],
+                ['optionId' => 'reject-once', 'kind' => 'reject_once'],
+            ],
+        ];
+        $option = static fn (array $p, ?string $session = 'fixture-session', int $count = 1): ?string => ProbePermission::oneTimeOption($p, $session, 'pig_echo_probe', 'hello-pig', $count);
+        self::assertSame('allow-once', $option($params));
+        self::assertNull($option($params, 'another-session'));
+        self::assertNull($option($params, count: 2));
+        $wrong = $params;
+        $wrong['toolCall']['title'] = 'Run unrelated command';
+        self::assertNull($option($wrong));
+        $wrong = $params;
+        $wrong['toolCall']['kind'] = 'execute';
+        self::assertNull($option($wrong));
+        $wrong = $params;
+        $wrong['toolCall']['rawInput']['text'] = 'different';
+        self::assertNull($option($wrong));
+        $wrong = $params;
+        $wrong['options'][0]['kind'] = 'allow_always';
+        self::assertNull($option($wrong));
     }
 
     public function testTimeoutAbortAndChildExitSettlePendingRequest(): void

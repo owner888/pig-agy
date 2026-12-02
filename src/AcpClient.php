@@ -6,6 +6,7 @@ namespace PigAgy;
 
 use Closure;
 use Pig\Async\AbortSignal;
+use Pig\Async\Async;
 use Pig\Async\Deferred;
 use Pig\Async\Loop;
 use Pig\Mcp\Protocol\JsonRpc;
@@ -26,6 +27,7 @@ final class AcpClient
     public function __construct(
         private readonly McpTransport $transport,
         private readonly ?Closure $onUpdate = null,
+        private readonly ?Closure $onPermission = null,
     ) {
     }
 
@@ -117,6 +119,28 @@ final class AcpClient
         }
     }
 
+    /** The callback returns an actual one-time option selected by the person, or null. */
+    private function answerPermission(array $message): void
+    {
+        try {
+            $params = $message['params'] ?? [];
+            $selected = ($this->onPermission)($params);
+            $outcome = ['outcome' => 'cancelled'];
+            foreach ($params['options'] ?? [] as $option) {
+                if (is_string($selected) && ($option['optionId'] ?? null) === $selected
+                    && in_array($option['kind'] ?? null, ['allow_once', 'reject_once'], true)) {
+                    $outcome = ['outcome' => 'selected', 'optionId' => $selected];
+                    break;
+                }
+            }
+            if (!$this->closed) {
+                $this->transport->send(['jsonrpc' => '2.0', 'id' => $message['id'], 'result' => ['outcome' => $outcome]]);
+            }
+        } catch (Throwable $error) {
+            $this->fail($error);
+        }
+    }
+
     private function dispatch(array $message): void
     {
         if (JsonRpc::isResponse($message)) {
@@ -133,7 +157,12 @@ final class AcpClient
             return;
         }
         if (JsonRpc::isRequest($message)) {
-            // Until native-tool enforcement is verified, never grant an ACP permission request.
+            if ($message['method'] === 'session/request_permission' && $this->onPermission !== null) {
+                // Permission UI may suspend. Never wait for it in the stdio reader callback.
+                Async::spawn(fn () => $this->answerPermission($message));
+                return;
+            }
+            // Without an explicit permission UI, every permission request is cancelled.
             $reply = $message['method'] === 'session/request_permission'
                 ? ['result' => ['outcome' => ['outcome' => 'cancelled']]]
                 : ['error' => ['code' => JsonRpc::METHOD_NOT_FOUND, 'message' => 'Client operation not supported']];

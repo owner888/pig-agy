@@ -12,22 +12,37 @@ require_once __DIR__ . '/../src/ToolBridge.php';
 require_once __DIR__ . '/../src/BridgeServer.php';
 
 return static function (ExtensionApi $pig): void {
-    // The first milestone deliberately registers no model: the real CLI's native-tool
-    // restrictions must be verified before a provider turn can safely use the bridge.
+    // Live Provider registration is gated on verified native-tool policy and explicit API auth.
     $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx): void {
-        if (trim($args) !== 'doctor') {
-            $ctx->ui->notify('Usage: /agy doctor (ACP handshake only)');
+        $args = trim($args);
+        if (!in_array($args, ['doctor', 'doctor session'], true)) {
+            $ctx->ui->notify('Usage: /agy doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';
-        $transport = new StdioTransport($binary, ['acp']);
+        $transport = new StdioTransport($binary, ['acp', '--process-per-session', '--sandbox']);
         $client = new AcpClient($transport);
         try {
-            $result = $client->initialize();
-            $http = ($result['agentCapabilities']['mcpCapabilities']['http'] ?? false) === true;
-            $ctx->ui->notify('ACP v1 ready; HTTP MCP: ' . ($http ? 'supported' : 'not advertised') . '. Provider not enabled.');
+            $result = $client->initialize($ctx->signal);
+            $caps = $result['agentCapabilities'] ?? [];
+            $http = ($caps['mcpCapabilities']['http'] ?? false) === true;
+            $append = isset($caps['sessionCapabilities']['systemPrompt']) || ($caps['_meta']['antigravity']['systemPrompt']['append'] ?? false) === true;
+            $version = $result['agentInfo']['version'] ?? '-';
+            $ctx->ui->notify("ACP v1 ready ({$version}); HTTP MCP: " . ($http ? 'supported' : 'not advertised') . '; system append: ' . ($append ? 'supported' : 'not advertised') . '. Provider not enabled.');
+            if ($args === 'doctor session') {
+                // No credentials, host tools or model prompt are sent by this diagnostic.
+                $session = $client->request('session/new', ['cwd' => sys_get_temp_dir(), 'mcpServers' => []], signal: $ctx->signal);
+                $id = $session['sessionId'] ?? null;
+                if (!is_string($id) || $id === '') {
+                    throw new RuntimeException('ACP session/new returned no session ID');
+                }
+                if (isset($caps['sessionCapabilities']['close'])) {
+                    $client->request('session/close', ['sessionId' => $id], signal: $ctx->signal);
+                }
+                $ctx->ui->notify('ACP session creation succeeded; no model prompt sent.');
+            }
         } catch (Throwable $error) {
-            $ctx->ui->notify('ACP handshake failed: ' . $error->getMessage(), 'error');
+            $ctx->ui->notify('ACP diagnostic failed: ' . $error->getMessage(), 'error');
         } finally {
             $client->close();
         }

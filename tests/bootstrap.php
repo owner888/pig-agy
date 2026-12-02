@@ -7,3 +7,8 @@ require $pig . '/vendor/autoload.php';
 require_once __DIR__ . '/../src/AcpClient.php';
 require_once __DIR__ . '/../src/ToolBridge.php';
 require_once __DIR__ . '/../src/BridgeServer.php';
+require_once __DIR__ . '/../src/AcpSegment.php';
+require_once __DIR__ . '/../src/AcpPrompt.php';
+require_once __DIR__ . '/../src/AcpTurn.php';
+require_once __DIR__ . '/../src/AcpProvider.php';
+require_once __DIR__ . '/../src/ProbePermission.php';

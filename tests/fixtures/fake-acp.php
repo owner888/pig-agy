@@ -5,6 +5,7 @@ declare(strict_types=1);
 // No network access except the ephemeral loopback bridge provided in session/new.
 $server = null;
 $permissionRequest = null;
+$authenticatedProvider = false;
 function reply(array $message): void
 {
     echo json_encode(['jsonrpc' => '2.0', ...$message], JSON_THROW_ON_ERROR) . "\n";
@@ -35,14 +36,22 @@ function mcp(array $server, string $method, array $params = [], bool $authentica
 while (($line = fgets(STDIN)) !== false) {
     $msg = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
     if (($msg['id'] ?? null) === 'permission') {
-        reply(['id' => $permissionRequest, 'result' => ['permission' => $msg['result']['outcome']['outcome']]]);
+        reply(['id' => $permissionRequest, 'result' => ['permission' => $msg['result']['outcome']['outcome'], 'optionId' => $msg['result']['outcome']['optionId'] ?? null]]);
         continue;
     }
     switch ($msg['method'] ?? '') {
         case 'initialize':
-            reply(['id' => $msg['id'], 'result' => ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true]]]]);
+            reply(['id' => $msg['id'], 'result' => ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['systemPrompt' => new stdClass()], 'promptCapabilities' => ['image' => true]], 'authMethods' => [['id' => 'gemini-api-key'], ['id' => 'oauth-personal']]]]);
+            break;
+        case 'authenticate':
+            $authenticatedProvider = ($msg['params']['methodId'] ?? null) === 'gemini-api-key';
+            reply($authenticatedProvider ? ['id' => $msg['id'], 'result' => new stdClass()] : ['id' => $msg['id'], 'error' => ['code' => -32000, 'message' => 'Fixture authentication refused']]);
             break;
         case 'session/new':
+            if (isset($msg['params']['systemPrompt']) && !$authenticatedProvider) {
+                reply(['id' => $msg['id'], 'error' => ['code' => -32000, 'message' => 'Fixture requires explicit API authentication']]);
+                break;
+            }
             $server = $msg['params']['mcpServers'][0];
             $unauthorized = mcp($server, 'tools/list', authenticated: false);
             $init = mcp($server, 'initialize', ['protocolVersion' => '2025-03-26']);
@@ -50,14 +59,29 @@ while (($line = fgets(STDIN)) !== false) {
             reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'unauthorized' => $unauthorized['status'], 'init' => $init['body'], 'tools' => $tools['body']['result']['tools']]]);
             break;
         case 'session/prompt':
+            $provider = ($msg['params']['prompt'][0]['text'] ?? null) === 'fixture-provider';
+            if ($provider) {
+                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_thought_chunk', 'content' => ['type' => 'text', 'text' => 'fixture thinking']]]]);
+                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call', 'toolCallId' => 'native-display-only', 'title' => 'Observation']]]);
+            }
             $result = mcp($server, 'tools/call', ['name' => 'fixture_echo', 'arguments' => ['text' => '你好']]);
-            reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => 'done']]]]);
+            $text = $provider ? ($result['body']['result']['content'][0]['text'] ?? 'missing tool response') : 'done';
+            reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => $text]]]]);
             reply(['id' => $msg['id'], 'result' => ['stopReason' => 'end_turn', 'tool' => $result['body']]]);
             break;
         case 'permission':
             $permissionRequest = $msg['id'];
-            reply(['id' => 'permission', 'method' => 'session/request_permission', 'params' => ['sessionId' => 'fixture-session']]);
+            reply(['id' => 'permission', 'method' => 'session/request_permission', 'params' => [
+                'sessionId' => 'fixture-session',
+                'toolCall' => ['toolCallId' => 'fixture-call', 'title' => 'fixture_echo', 'kind' => 'other'],
+                'options' => [
+                    ['optionId' => 'allow-once', 'name' => 'Allow once', 'kind' => 'allow_once'],
+                    ['optionId' => 'allow-always', 'name' => 'Allow always', 'kind' => 'allow_always'],
+                    ['optionId' => 'reject-once', 'name' => 'Reject once', 'kind' => 'reject_once'],
+                ],
+            ]]);
             break;
+        case 'session/cancel':
         case 'hang':
             break;
         case 'exit':
