@@ -15,34 +15,105 @@ use Throwable;
 final class AcpInputRouter
 {
     private bool $enabled = false;
+    private bool $owned = false;
+    private ?string $sessionId = null;
+
+    public function isOwned(): bool
+    {
+        return $this->owned;
+    }
+
+    public function restore(ExtensionContext $ctx): void
+    {
+        $this->reset($ctx);
+        $this->sessionId = $ctx->session?->sessionId();
+        if (AcpBinding::isOwned($ctx)) {
+            $this->claim($ctx);
+        }
+    }
+
+    public function claim(ExtensionContext $ctx): void
+    {
+        if ($this->sessionId === null || $this->sessionId !== $ctx->session?->sessionId()) {
+            return; // a late reply from a session already replaced cannot claim the new one
+        }
+        $this->owned = true;
+        // Ownership survives even a non-interactive/untrusted reopen, but such a host may
+        // not run ACP. Its input is refused instead of falling back to a pig model.
+        $this->enabled = $ctx->hasUi && $ctx->session !== null && $ctx->isProjectTrusted() && !$ctx->isIncognito();
+        $ctx->ui->setStatus('agy-route', $this->enabled ? 'Input → Antigravity (session)' : 'Antigravity session');
+    }
 
     public function enable(ExtensionContext $ctx): void
     {
+        $this->sync($ctx);
         if (!$ctx->hasUi || $ctx->session === null || !$ctx->isProjectTrusted() || !$ctx->isIdle() || $ctx->isIncognito()) {
             throw new RuntimeException('Antigravity input requires an idle, trusted interactive pig session (not incognito)');
         }
         $this->enabled = true;
-        $ctx->ui->setStatus('agy-route', 'Input → Antigravity');
+        $ctx->ui->setStatus('agy-route', $this->owned ? 'Input → Antigravity (session)' : 'Input → Antigravity');
     }
 
     public function disable(ExtensionContext $ctx): void
     {
+        $this->sync($ctx);
+        if ($this->owned) {
+            throw new RuntimeException('This session belongs to Antigravity. Use /new for an ordinary pig session.');
+        }
+        $this->reset($ctx);
+    }
+
+    /** Lifecycle reset is separate from switching off an owned conversation. */
+    public function reset(ExtensionContext $ctx): void
+    {
         $this->enabled = false;
+        $this->owned = false;
+        $this->sessionId = null;
         $ctx->ui->setStatus('agy-route', null);
+    }
+
+    private function sync(ExtensionContext $ctx): void
+    {
+        if ($this->sessionId !== $ctx->session?->sessionId()) {
+            $this->restore($ctx);
+        } elseif (!$this->owned && AcpBinding::isOwned($ctx)) {
+            $this->claim($ctx);
+        }
+    }
+
+    public function guardPigRun(ExtensionContext $ctx): bool
+    {
+        $this->sync($ctx);
+        if (!$this->owned) {
+            return false;
+        }
+        $ctx->abort();
+        $ctx->ui->notify('This session belongs to Antigravity; ordinary pig model turns are disabled.', 'warning');
+        return true;
     }
 
     /** @param Closure(string, ExtensionContext, array): void $chat Sends raw user text and images. */
     public function handle(InputEvent $event, ExtensionContext $ctx, Closure $chat): InputEventResult
     {
-        if (!$this->enabled || !in_array($event->source, ['interactive', 'rpc'], true)) {
+        $this->sync($ctx);
+        if (!$this->enabled && !$this->owned) {
             return InputEventResult::continue();
         }
-        // Pig retains ownership of its slash commands and file/skill command expansion.
-        if (str_starts_with(ltrim($event->text), '/')) {
-            return InputEventResult::continue();
+        if (!in_array($event->source, ['interactive', 'rpc'], true) || str_starts_with(ltrim($event->text), '/')) {
+            if (!$this->owned) {
+                return InputEventResult::continue();
+            }
+            // Built-in/extension slash commands have already had their chance. Remaining
+            // slash prompts and background input must not accidentally start a pig model.
+            $ctx->ui->notify('This Antigravity session does not send pig model prompts. Use /new for an ordinary session.', 'warning');
+            return InputEventResult::handled();
+        }
+        if (!$this->enabled) {
+            $ctx->ui->notify('Antigravity requires a trusted interactive session; no pig model fallback.', 'warning');
+            return InputEventResult::handled();
         }
         if ($event->streamingBehavior !== null || !$ctx->isIdle()) {
-            $ctx->ui->notify('Antigravity input cannot be queued into an ordinary pig turn. Wait or use /agy off.', 'warning');
+            $ctx->ui->notify('Antigravity input cannot be queued into an ordinary pig turn. Wait for it to stop.', 'warning');
             return InputEventResult::handled();
         }
         if (trim($event->text) !== '' || $event->images !== []) {

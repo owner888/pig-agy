@@ -10,6 +10,10 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   or Agent Platform access, use pig's existing Google providers.
 - Handoff from a pig conversation must be a separate, user-reviewed task summary. Never
   automatically replay pig's transcript or system prompt into Antigravity.
+- An ACP-owned pig session stays owned on resume or remote close. Never route its normal
+  input to a different pig model; a new pig session is the way back.
+- Linked deletion runs only after pig's own deletion authorization, for full ACP UUIDs whose
+  saved owner is the exact target pig session. Never run a broad conversation cleanup.
 - An MCP catalog is not authorization: check the current allowed tools on every invocation.
   Never execute a native agy tool again in pig. ACP permission requests always require an operator;
   local host grants must be explicit and scoped, or match an approved one-time ACP request exactly.

@@ -7,9 +7,13 @@ use Pig\Agent\Agent;
 use Pig\Agent\AgentOptions;
 use Pig\Ai\ImageContent;
 use Pig\CodingAgent\Extensions\Events\InputEvent;
+use Pig\CodingAgent\Extensions\Events\SessionStartEvent;
+use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\ExtensionUi;
 use Pig\CodingAgent\Session\AgentSession;
+use Pig\CodingAgent\Session\SessionManager;
+use PigAgy\AcpBinding;
 use PigAgy\AcpInputRouter;
 
 final class InputRouterTest extends TestCase
@@ -48,6 +52,85 @@ final class InputRouterTest extends TestCase
         $router->disable($ctx);
         self::assertNull($status['agy-route']);
         self::assertSame('continue', $router->handle(new InputEvent('normal again'), $ctx, $chat)->action);
+    }
+
+    public function testSavedAntigravitySessionRestoresRoutingAndCannotFallBackToPig(): void
+    {
+        $root = sys_get_temp_dir() . '/pig-agy-owned-test-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        $status = [];
+        $aborted = false;
+        $ui = $this->createStub(ExtensionUi::class);
+        $ui->method('setStatus')->willReturnCallback(static function (string $key, ?string $value) use (&$status): void { $status[$key] = $value; });
+        $context = static function (SessionManager $store, bool $hasUi = true) use ($root, $ui, &$aborted): ExtensionContext {
+            $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model should run')));
+            $session = new AgentSession($agent, $root, $store);
+            return new ExtensionContext($root, store: $store, abort: static function () use (&$aborted): void { $aborted = true; }, ui: $ui, hasUi: $hasUi, session: $session);
+        };
+        try {
+            $path = $root . '/owned.jsonl';
+            $ctx = $context(SessionManager::create($root, $path));
+            AcpBinding::save($ctx, 'fixture-session', 'pig-agy-session-0123456789abcdef');
+            $resumed = $context(SessionManager::open($path));
+            // The actual extension's session_start hook is what pig -r invokes.
+            $factory = require __DIR__ . '/../extensions/pig-agy.php';
+            $api = new ExtensionApi($root, 'pig-agy.php');
+            $factory($api);
+            ($api->handlers('session_start')[0])(new SessionStartEvent('resume'), $resumed);
+            self::assertSame('Input → Antigravity (session)', $status['agy-route']);
+            self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('background', source: 'extension'), $resumed)->action);
+            self::assertTrue(($api->handlers('session_before_compact')[0])(null, $resumed)->cancel);
+            self::assertTrue(($api->handlers('session_before_tree')[0])((object) ['preparation' => (object) ['userWantsSummary' => true]], $resumed)->cancel);
+            self::assertNull(($api->handlers('session_before_tree')[0])((object) ['preparation' => (object) ['userWantsSummary' => false]], $resumed));
+            ($api->handlers('before_agent_start')[0])(null, $resumed);
+            self::assertTrue($aborted);
+            $aborted = false;
+            $router = new AcpInputRouter();
+            $router->restore($resumed);
+            self::assertTrue($router->isOwned());
+            self::assertSame('Input → Antigravity (session)', $status['agy-route']);
+            $received = [];
+            $chat = static function (string $text) use (&$received): void { $received[] = $text; };
+            self::assertSame('handled', $router->handle(new InputEvent('continue original task'), $resumed, $chat)->action);
+            self::assertSame(['continue original task'], $received);
+            self::assertSame('handled', $router->handle(new InputEvent('background', source: 'extension'), $resumed, $chat)->action);
+            self::assertSame('handled', $router->handle(new InputEvent('/review file'), $resumed, $chat)->action);
+            self::assertCount(1, $received);
+            try {
+                $router->disable($resumed);
+                self::fail('Owned session must not switch to pig');
+            } catch (RuntimeException $error) {
+                self::assertStringContainsString('belongs to Antigravity', $error->getMessage());
+            }
+            self::assertTrue($router->guardPigRun($resumed));
+            self::assertTrue($aborted);
+            AcpBinding::forget($resumed);
+            self::assertNull(AcpBinding::load($resumed));
+            $router->restore($resumed);
+            self::assertTrue($router->isOwned());
+            self::assertSame('handled', $router->handle(new InputEvent('new ACP conversation'), $resumed, $chat)->action);
+
+            $normal = $context(SessionManager::create($root, $root . '/normal.jsonl'));
+            // A closed marker from a version that allowed closing an unused session is not ownership.
+            $normal->session->appendHookEntry(AcpBinding::TYPE, ['pigSessionId' => $normal->session->sessionId(), 'closed' => true]);
+            $router->restore($normal);
+            self::assertFalse($router->isOwned());
+            $router->claim($resumed); // late callback from the old session must not claim the new one
+            self::assertFalse($router->isOwned());
+            self::assertSame('continue', $router->handle(new InputEvent('normal pig prompt'), $normal, $chat)->action);
+            $headless = $context(SessionManager::open($path), false);
+            $router->restore($headless);
+            self::assertTrue($router->isOwned());
+            self::assertSame('handled', $router->handle(new InputEvent('headless input'), $headless, $chat)->action);
+            self::assertCount(2, $received);
+        } finally {
+            foreach (glob($root . '/*') ?: [] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+            rmdir($root);
+        }
     }
 
     public function testNoHeadlessRouting(): void

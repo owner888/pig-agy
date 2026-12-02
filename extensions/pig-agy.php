@@ -6,10 +6,14 @@ use Pig\CodingAgent\Extensions\Events\InputEvent;
 use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\Results\InputEventResult;
+use Pig\CodingAgent\Extensions\Results\SessionBeforeCompactResult;
+use Pig\CodingAgent\Extensions\Results\SessionBeforeTreeResult;
 use Pig\CodingAgent\Usage\UsageView;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpAgent;
+use PigAgy\AcpBinding;
 use PigAgy\AcpClient;
+use PigAgy\AcpDeletion;
 use PigAgy\AcpHandoff;
 use PigAgy\AcpInputRouter;
 use PigAgy\AcpTranscriptRenderer;
@@ -24,6 +28,7 @@ require_once __DIR__ . '/../src/AcpTranscript.php';
 require_once __DIR__ . '/../src/AcpTranscriptRenderer.php';
 require_once __DIR__ . '/../src/AcpLiveView.php';
 require_once __DIR__ . '/../src/AcpBinding.php';
+require_once __DIR__ . '/../src/AcpDeletion.php';
 require_once __DIR__ . '/../src/AcpSessionConfig.php';
 require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
@@ -31,6 +36,9 @@ require_once __DIR__ . '/../src/AcpHandoff.php';
 
 return static function (ExtensionApi $pig): void {
     $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, AcpTranscriptRenderer::render(...));
+    if (method_exists($pig, 'registerSessionDeletionHandler')) {
+        $pig->registerSessionDeletionHandler(AcpBinding::TYPE, AcpDeletion::delete(...));
+    }
     // Official CLI quota, queried only from /usage or /agy usage, not a periodic footer poll.
     $pig->registerUsage('agy-cli', ['en' => 'Antigravity CLI', 'zh-CN' => 'Antigravity CLI'], AgyUsage::fetch(...), status: false);
     // The official Antigravity harness owns the Agent and its conversation.
@@ -41,7 +49,12 @@ return static function (ExtensionApi $pig): void {
     ));
     $router = new AcpInputRouter();
     $handoff = new AcpHandoff();
-    $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig): void {
+    $claimConversation = static function (ExtensionContext $ctx) use ($agent, $router): void {
+        if ($agent->hasConversation() || AcpBinding::isOwned($ctx)) {
+            $router->claim($ctx);
+        }
+    };
+    $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $claimConversation): void {
         try {
             $answer = $agent->prompt($prompt, $ctx, $images);
             if ($ctx->mode() === 'tui') {
@@ -60,6 +73,8 @@ return static function (ExtensionApi $pig): void {
             }
         } catch (Throwable $error) {
             $ctx->ui->notify('ACP turn failed: ' . $error->getMessage(), 'error');
+        } finally {
+            $claimConversation($ctx);
         }
     };
     $pig->on('input', static function (InputEvent $event, ExtensionContext $ctx) use ($router, $chat, $handoff): InputEventResult {
@@ -69,23 +84,43 @@ return static function (ExtensionApi $pig): void {
         }
         return $router->handle($event, $ctx, $chat);
     });
+    $pig->on('session_start', static function ($event, ExtensionContext $ctx) use ($router): void {
+        $router->restore($ctx);
+    });
     $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent, $router, $handoff): void {
         $handoff->cancel();
         try {
-            $router->disable($ctx);
+            $router->reset($ctx);
             $ctx->ui->setStatus('agy-usage', null);
         } finally {
             $agent->close();
         }
     });
-    $pig->on('before_agent_start', static function ($event, ExtensionContext $ctx) use ($agent, $handoff): void {
+    $pig->on('before_agent_start', static function ($event, ExtensionContext $ctx) use ($agent, $handoff, $router): void {
         $handoff->cancel();
+        if ($router->guardPigRun($ctx)) {
+            return;
+        }
         if ($agent->isBusy()) {
             $agent->close();
             $ctx->ui->notify('Antigravity turn cancelled before starting pig.');
         }
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff): void {
+    $pig->on('session_before_compact', static function ($event, ExtensionContext $ctx) use ($router): ?SessionBeforeCompactResult {
+        if ($router->isOwned() || AcpBinding::isOwned($ctx)) {
+            $ctx->ui->notify('Antigravity owns its context; pig model compaction is disabled for this session.', 'warning');
+            return new SessionBeforeCompactResult(cancel: true);
+        }
+        return null;
+    });
+    $pig->on('session_before_tree', static function ($event, ExtensionContext $ctx) use ($router): ?SessionBeforeTreeResult {
+        if (($router->isOwned() || AcpBinding::isOwned($ctx)) && $event->preparation->userWantsSummary) {
+            $ctx->ui->notify('Choose tree navigation without a pig model summary in an Antigravity session.', 'warning');
+            return new SessionBeforeTreeResult(cancel: true);
+        }
+        return null;
+    });
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $claimConversation): void {
         $args = trim($args);
         if ($handoff->isBusy() && !in_array($args, ['cancel', 'off', 'close'], true)) {
             $ctx->ui->notify('Handoff is in progress. Wait or use /agy cancel.', 'warning');
@@ -95,7 +130,7 @@ return static function (ExtensionApi $pig): void {
             try {
                 $router->enable($ctx);
                 $ctx->ui->setStatus('agy-usage', $agent->usageLine());
-                $ctx->ui->notify('Antigravity input enabled. Type normally; /agy off returns to pig.');
+                $ctx->ui->notify($router->isOwned() ? 'Antigravity session input enabled. Use /new for a normal pig session.' : 'Antigravity input enabled. Type normally. Creating an ACP conversation assigns this session to Antigravity.');
             } catch (Throwable $error) {
                 $ctx->ui->notify($error->getMessage(), 'error');
             }
@@ -107,6 +142,10 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if ($args === 'handoff') {
+            if ($router->isOwned()) {
+                $ctx->ui->notify('This session already belongs to Antigravity; hand off from an ordinary pig session instead.', 'warning');
+                return;
+            }
             if ($agent->isBusy()) {
                 $ctx->ui->notify('Wait for the current ACP turn before generating a handoff.', 'warning');
                 return;
@@ -125,16 +164,25 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if ($args === 'off' || $args === 'close') {
+            if ($args === 'off' && $router->isOwned()) {
+                $ctx->ui->notify('This session belongs to Antigravity. Use /new for an ordinary pig session.', 'warning');
+                return;
+            }
             $handoff->cancel();
             try {
-                $router->disable($ctx);
+                if (!$router->isOwned()) {
+                    $router->disable($ctx);
+                }
                 $ctx->ui->setStatus('agy-usage', null);
                 if ($args === 'close') {
                     $agent->forget($ctx);
+                    if ($router->isOwned()) {
+                        $router->claim($ctx);
+                    }
                 } elseif ($agent->isBusy()) {
                     $agent->close();
                 }
-                $ctx->ui->notify($args === 'close' ? 'Antigravity session closed.' : 'Input returned to pig.');
+                $ctx->ui->notify($args === 'close' ? ($router->isOwned() ? 'Antigravity conversation closed; next input starts a new ACP conversation.' : 'Antigravity session closed.') : 'Input returned to pig.');
             } catch (Throwable $error) {
                 $ctx->ui->notify('ACP close failed: ' . $error->getMessage(), 'error');
             }
@@ -156,6 +204,8 @@ return static function (ExtensionApi $pig): void {
                     $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
                 } catch (Throwable $error) {
                     $ctx->ui->notify('ACP configuration failed: ' . $error->getMessage(), 'error');
+                } finally {
+                    $claimConversation($ctx);
                 }
                 return;
             }

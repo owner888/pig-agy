@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.1.2] - 2026-12-02
+
+### Changed
+
+- Antigravity-owned pig sessions restore ACP input routing automatically on resume. Ownership survives `/agy close`; normal pig prompts, background input and pig-model compaction/branch summaries are blocked in those sessions. Use `/new` for an ordinary pig session; forks do not inherit ownership.
+
+### Added
+
+- Linked deletion via pig's session deletion handler: clean every exact owned ACP conversation through the official CLI after pig's existing deletion authorization, without a second prompt. Preserve the local session on cleanup failure.
+
 ## [0.1.1] - 2026-12-02
 
 ### Added

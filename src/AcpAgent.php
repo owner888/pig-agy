@@ -65,6 +65,11 @@ final class AcpAgent
         return $this->active !== null;
     }
 
+    public function hasConversation(): bool
+    {
+        return $this->remoteId !== null;
+    }
+
     public function usageLine(): ?string
     {
         return $this->usage?->line();
@@ -255,7 +260,7 @@ final class AcpAgent
                 $label = $this->grantRoot === null ? 'Start with per-call review' : 'Allow project reads for this session';
                 $scope = $this->grantRoot === null ? 'No local project scope available; host calls require review.' : 'Grant built-in project reads inside: ' . $this->grantRoot . ' (' . ($grantable === [] ? 'none' : implode(', ', $grantable)) . ').';
                 $nativeMode = $binding === null ? 'Default native mode: auto, which may approve routine actions.' : 'Resume the saved native mode supplied by Antigravity.';
-                $message = 'Antigravity uses its own native permissions in a temporary workspace. ' . $nativeMode . ' Native actions do not pass pig hooks. ' . $scope . ' Pig permission hooks still apply; ACP permission requests remain interactive.';
+                $message = 'This pig session belongs to Antigravity once the ACP conversation is created; use /new for ordinary pig. Antigravity uses its own native permissions in a temporary workspace. ' . $nativeMode . ' Native actions do not pass pig hooks. ' . $scope . ' Pig permission hooks still apply; ACP permission requests remain interactive.';
                 if (in_array('codemode', $tools, true)) {
                     $message .= ' Codemode is explicitly enabled. Each script requires approval; it may call other pig tools and is not covered by the read grant.';
                 }

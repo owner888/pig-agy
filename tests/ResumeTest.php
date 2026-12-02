@@ -101,11 +101,13 @@ final class ResumeTest extends TestCase
             self::assertFileDoesNotExist($stateFile);
             Async::run(fn () => $agent->forget($resumed));
             self::assertNull(AcpBinding::load($resumed));
+            self::assertTrue(AcpBinding::isOwned($resumed));
 
             // Copying a custom entry to a different pig session is not an ACP fork.
             $fork = $this->context($root, SessionManager::create($root, $root . '/fork.jsonl'), $ui);
             $fork->session->appendHookEntry(AcpBinding::TYPE, ['pigSessionId' => $resumed->session->sessionId(), ...$binding]);
             self::assertNull(AcpBinding::load($fork));
+            self::assertFalse(AcpBinding::isOwned($fork));
             $agent = $this->acp($stateFile);
             Async::run(function () use ($agent, $resumed): void {
                 try {

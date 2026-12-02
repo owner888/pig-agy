@@ -15,6 +15,7 @@ require_once __DIR__ . '/../src/AcpTranscript.php';
 require_once __DIR__ . '/../src/AcpTranscriptRenderer.php';
 require_once __DIR__ . '/../src/AcpLiveView.php';
 require_once __DIR__ . '/../src/AcpBinding.php';
+require_once __DIR__ . '/../src/AcpDeletion.php';
 require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
 require_once __DIR__ . '/../src/AcpHandoff.php';

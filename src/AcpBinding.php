@@ -12,8 +12,7 @@ final class AcpBinding
 {
     public const string TYPE = 'agy-conversation';
 
-    /** @return array{sessionId:string,workspace:string}|null */
-    public static function load(ExtensionContext $ctx): ?array
+    private static function latest(ExtensionContext $ctx): ?array
     {
         $session = $ctx->session;
         $store = $session?->store();
@@ -23,20 +22,45 @@ final class AcpBinding
         foreach (array_reverse($store->customEntries(self::TYPE)) as $entry) {
             $data = $entry->data;
             // A fork/copy must not use the original pig session's remote conversation.
-            if (!is_array($data) || ($data['pigSessionId'] ?? null) !== $session->sessionId()) {
-                continue;
+            if (is_array($data) && ($data['pigSessionId'] ?? null) === $session->sessionId()) {
+                return $data;
             }
-            if (($data['closed'] ?? null) === true) {
-                return null;
-            }
-            $id = $data['sessionId'] ?? null;
-            $workspace = $data['workspace'] ?? null;
-            if (!is_string($id) || $id === '' || !is_string($workspace) || preg_match('/\Apig-agy-session-[0-9a-f]{16}\z/', $workspace) !== 1) {
-                throw new RuntimeException('Invalid saved ACP conversation binding; use /agy close to forget it');
-            }
-            return ['sessionId' => $id, 'workspace' => $workspace];
         }
         return null;
+    }
+
+    /** A previously opened binding remains owned after its remote conversation is closed. */
+    public static function isOwned(ExtensionContext $ctx): bool
+    {
+        $session = $ctx->session;
+        $store = $session?->store();
+        if ($store === null) {
+            return false;
+        }
+        foreach ($store->customEntries(self::TYPE) as $entry) {
+            $data = $entry->data;
+            // Older versions could write a closed marker even without having opened a session.
+            // Only an actual binding (or its malformed record) establishes ownership.
+            if (is_array($data) && ($data['pigSessionId'] ?? null) === $session->sessionId() && (($data['closed'] ?? null) !== true || array_key_exists('sessionId', $data))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return array{sessionId:string,workspace:string}|null */
+    public static function load(ExtensionContext $ctx): ?array
+    {
+        $data = self::latest($ctx);
+        if ($data === null || ($data['closed'] ?? null) === true) {
+            return null;
+        }
+        $id = $data['sessionId'] ?? null;
+        $workspace = $data['workspace'] ?? null;
+        if (!is_string($id) || $id === '' || !is_string($workspace) || preg_match('/\Apig-agy-session-[0-9a-f]{16}\z/', $workspace) !== 1) {
+            throw new RuntimeException('Invalid saved ACP conversation binding; use /agy close to forget it');
+        }
+        return ['sessionId' => $id, 'workspace' => $workspace];
     }
 
     public static function save(ExtensionContext $ctx, string $id, string $workspace): void
@@ -54,7 +78,7 @@ final class AcpBinding
     public static function forget(ExtensionContext $ctx): void
     {
         $session = $ctx->session;
-        if ($session?->store() !== null) {
+        if ($session?->store() !== null && self::isOwned($ctx)) {
             $session->appendHookEntry(self::TYPE, ['pigSessionId' => $session->sessionId(), 'closed' => true]);
         }
     }
