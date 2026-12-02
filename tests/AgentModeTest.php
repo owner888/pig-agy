@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use PHPUnit\Framework\TestCase;
+use Pig\Ai\ImageContent;
 use Pig\Async\Async;
 use Pig\CodingAgent\Auth;
 use Pig\CodingAgent\CodingAgent;
+use Pig\CodingAgent\Extensions\Events\InputEvent;
 use Pig\CodingAgent\Extensions\Events\SessionShutdownEvent;
 use Pig\CodingAgent\Extensions\Events\SessionStartEvent;
 use Pig\CodingAgent\Extensions\ExtensionContext;
@@ -15,6 +17,7 @@ use Pig\CodingAgent\Tools\ExternalTool;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpAgent;
 use PigAgy\AcpClient;
+use PigAgy\AcpInputRouter;
 use PigAgy\ToolBridge;
 
 final class AgentModeTest extends TestCase
@@ -64,7 +67,7 @@ PHP);
             $configMenus = [];
             $ui = $this->createStub(ExtensionUi::class);
             $ui->method('select')->willReturnCallback(static function (string $heading, array $choices) use (&$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus): ?string {
-                if (in_array($heading, ['Antigravity Model', 'Antigravity Thinking Level'], true)) {
+                if (in_array($heading, ['Antigravity Model', 'Antigravity Thinking Level', 'Antigravity Mode'], true)) {
                     $configMenus[] = [$heading, $choices];
                     if ($menuValue !== null) {
                         foreach ($choices as $choice) {
@@ -82,22 +85,26 @@ PHP);
                 return $approved ? $choices[1] : 'Reject';
             });
             $pig = getenv('PIG_DIR') ?: dirname(__DIR__, 2) . '/pig';
-            $settings = Settings::load($root . '/project', $root . '/home');
-            $started = Async::run(static fn () => CodingAgent::session(
-                $root . '/project',
-                $settings,
-                Auth::inMemory($settings),
-                model: 'claude-sonnet-4-6',
-                provider: 'anthropic',
-                apiKey: 'fixture-only',
-                save: false,
-                withSkills: false,
-                withPromptTemplates: false,
-                withContextFiles: false,
-                tools: ['read', 'find', 'grep', 'bash', 'codemode'],
-                extensionPaths: [$pig . '/extensions/pig-codemode/index.php', $root . '/gate.php'],
-            ));
-            $started->extensionRunner->initialize(static fn () => $started->model, ui: $ui);
+            $startHost = static function () use ($root, $pig, $ui) {
+                $settings = Settings::load($root . '/project', $root . '/home');
+                $started = Async::run(static fn () => CodingAgent::session(
+                    $root . '/project',
+                    $settings,
+                    Auth::inMemory($settings),
+                    model: 'claude-sonnet-4-6',
+                    provider: 'anthropic',
+                    apiKey: 'fixture-only',
+                    save: false,
+                    withSkills: false,
+                    withPromptTemplates: false,
+                    withContextFiles: false,
+                    tools: ['read', 'find', 'grep', 'bash', 'codemode'],
+                    extensionPaths: [$pig . '/extensions/pig-codemode/index.php', $root . '/gate.php'],
+                ));
+                $started->extensionRunner->initialize(static fn () => $started->model, ui: $ui);
+                return $started;
+            };
+            $started = $startHost();
             $agent = $this->agent();
             Async::run(function () use ($agent, $started, &$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus): void {
                 $runner = $started->extensionRunner;
@@ -120,19 +127,48 @@ PHP);
                     self::assertSame('Selection cancelled.', $agent->configure('thought_level', $context)['message']);
                     self::assertContains('High [high] (current)', $configMenus[1][1]);
                     self::assertCount(1, $confirmations); // configuration never executes a host tool
-                    $first = $agent->prompt('fixture-agent-read', $context);
+                    $router = new AcpInputRouter();
+                    $router->enable($context);
+                    $first = null;
+                    $routed = $router->handle(new InputEvent('fixture-agent-read'), $context, static function (string $text, ExtensionContext $ctx, array $images) use ($agent, &$first): void {
+                        $first = $agent->prompt($text, $ctx, $images);
+                    });
+                    self::assertSame('handled', $routed->action);
+                    $router->disable($context);
                     self::assertStringStartsWith('Turn 1:', $first['text']);
                     self::assertStringContainsString('sample payload for ACP', $first['text']);
+                    self::assertSame('fixture-agent-read', $first['display']['prompt']);
+                    self::assertSame('fixture-deep', $first['display']['model']);
+                    self::assertSame('high', $first['display']['thinking']);
+                    self::assertSame('auto', $first['display']['mode']);
+                    self::assertSame(['used' => 1200, 'size' => 200000], $first['display']['usage']);
+                    self::assertSame('ACP context: 1,200/200,000 (0.6%)', $agent->usageLine());
+                    self::assertSame('Fixture reasoning', $first['display']['thought']);
+                    self::assertCount(2, $first['display']['tools']); // native observation + one actual pig execution, no duplicate MCP card
+                    self::assertSame(['agy', 'pig'], array_column($first['display']['tools'], 'source'));
+                    self::assertSame(['Fixture native action', 'read'], array_column($first['display']['tools'], 'name'));
+                    self::assertSame(['completed', 'completed'], array_column($first['display']['tools'], 'status'));
+                    self::assertStringContainsString('sample payload for ACP', $first['display']['tools'][1]['output']);
+                    self::assertStringNotContainsString('native raw data', json_encode($first['display'], JSON_THROW_ON_ERROR));
                     self::assertSame('Antigravity Model: Fixture Fast [fixture-fast]', $agent->configure('model', $context, 'fixture-fast')['message']);
                     self::assertFalse($agent->configure('thought_level', $context, 'high')['ok']);
+                    self::assertSame('Antigravity Mode: Plan [plan]', $agent->configure('mode', $context, 'plan')['message']);
+                    self::assertFalse($agent->configure('mode', $context, 'not-offered')['ok']);
                     $second = $agent->prompt('fixture-agent-read-config-update', $context);
+                    self::assertSame('plan', $second['display']['mode']);
                     self::assertStringStartsWith('Turn 2:', $second['text']);
                     self::assertSame('Selection cancelled.', $agent->configure('thought_level', $context)['message']);
                     self::assertContains('Medium [medium] (current)', $configMenus[2][1]);
+                    self::assertSame('Selection cancelled.', $agent->configure('mode', $context)['message']);
+                    self::assertContains('Plan [plan] (current) — Plan carefully.', $configMenus[3][1]);
                     self::assertStringContainsString('sample payload for ACP', $second['text']);
                     self::assertSame('end_turn', $second['stopReason']);
                     self::assertSame(3, count($confirmations)); // startup and one ACP request per call, no host duplicate
                     self::assertStringContainsString('sample.txt', $confirmations[2][1]);
+                    $image = $agent->prompt('fixture-agent-image', $context, [new ImageContent('aW1hZ2UtZml4dHVyZQ==', 'image/png')]);
+                    self::assertStringEndsWith('image received', $image['text']);
+                    self::assertSame(1, $image['display']['inputImages']);
+                    self::assertStringNotContainsString('aW1hZ2UtZml4dHVyZQ==', json_encode($image['display'], JSON_THROW_ON_ERROR));
                     $approveHost = false;
                     self::assertStringContainsString('sample payload for ACP', $agent->prompt('fixture-agent-read-no-acp', $context)['text']);
                     self::assertCount(3, $confirmations); // official ACP did not ask; explicit project grant covers it
@@ -165,8 +201,11 @@ PHP);
                     self::assertStringEndsWith('not exposed', $agent->prompt('fixture-agent-read', $context)['text']);
                     self::assertFalse($agent->isBusy());
                     $agent->close();
+                    self::assertNull($agent->usageLine());
                     $started->session->setActiveTools(['find']);
-                    self::assertStringStartsWith('Turn 1:', $agent->prompt('fixture-agent-bash', $context)['text']);
+                    $fresh = $agent->prompt('fixture-agent-bash', $context);
+                    self::assertStringStartsWith('Turn 1:', $fresh['text']);
+                    self::assertSame('auto', $fresh['display']['mode']);
                     $started->session->setActiveTools(['read']);
                     $approveHost = false;
                     self::assertStringContainsString('Pig tool permission denied', $agent->prompt('fixture-agent-read-no-acp', $context)['text']);
@@ -177,6 +216,60 @@ PHP);
                     $runner->emit(new SessionShutdownEvent());
                 }
             });
+
+            // The existing exposure setting is the explicit opt-in, not an extension bypass.
+            mkdir($root . '/project/.pig', 0700);
+            foreach (['*', 'codemode'] as $exposureName) {
+                file_put_contents($root . '/project/.pig/settings.json', json_encode(['toolExposure' => [$exposureName => 'direct']], JSON_THROW_ON_ERROR));
+                $started = $startHost();
+                $agent = $this->agent();
+                $approveHost = false;
+                $approveAcp = true;
+                Async::run(function () use ($agent, $started, $exposureName, &$approveHost, &$approveAcp, &$confirmations): void {
+                    $runner = $started->extensionRunner;
+                    $runner->emit(new SessionStartEvent());
+                    try {
+                        $context = $runner->context();
+                        $tools = array_column($started->session->allTools(), null, 'name');
+                        self::assertSame('direct', $tools['codemode']['exposure']);
+                        if ($exposureName === '*') {
+                            self::assertStringEndsWith('not exposed', $agent->prompt('fixture-agent-codemode', $context)['text']);
+                            return;
+                        }
+                        // The real MCP description includes common PHP signatures, so a separate
+                        // script is not needed just to discover how to invoke a read tool.
+                        $description = $agent->prompt('fixture-agent-codemode-catalog', $context)['text'];
+                        self::assertStringContainsString('Available project read signatures:', $description);
+                        self::assertStringContainsString('$tools->read(array{', $description);
+                        self::assertStringContainsString('batch the work into one script', $description);
+                        // No startup read grant can preauthorize a script, even a read-only one.
+                        self::assertStringContainsString('Pig tool permission denied', $agent->prompt('fixture-agent-codemode-no-acp', $context)['text']);
+                        self::assertSame('Antigravity requests pig tool: codemode', $confirmations[array_key_last($confirmations)][0]);
+                        self::assertStringContainsString('$tools->read', $confirmations[array_key_last($confirmations)][1]);
+
+                        // Exact ACP approval avoids only the duplicate dialog, not the actual sandbox.
+                        $before = count($confirmations);
+                        $answer = $agent->prompt('fixture-agent-codemode', $context);
+                        self::assertStringContainsString('sample payload for ACP', $answer['text']);
+                        self::assertCount(1, $answer['display']['tools']);
+                        self::assertSame('codemode', $answer['display']['tools'][0]['name']);
+                        self::assertSame([['name' => 'read', 'status' => 'ok']], $answer['display']['tools'][0]['nested']);
+                        self::assertCount($before + 1, $confirmations);
+
+                        $approveHost = true;
+                        $answer = $agent->prompt('fixture-agent-codemode-blocked', $context)['text'];
+                        self::assertStringContainsString('fixture hook denied', $answer);
+                        self::assertStringNotContainsString('must not be disclosed', $answer);
+                        $approveAcp = false;
+                        self::assertStringEndsWith('ACP permission denied', $agent->prompt('fixture-agent-codemode', $context)['text']);
+                        $started->session->setActiveTools(['read']);
+                        self::assertStringEndsWith('not exposed', $agent->prompt('fixture-agent-codemode', $context)['text']);
+                    } finally {
+                        $agent->close();
+                        $runner->emit(new SessionShutdownEvent());
+                    }
+                });
+            }
         } finally {
             ExternalTool::forget();
             foreach ($environment as $key => $value) {

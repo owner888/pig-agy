@@ -6,18 +6,22 @@ namespace PigAgy;
 
 use Closure;
 use Pig\Agent\AgentToolResult;
+use Pig\Ai\ImageContent;
 use Pig\Async\AbortController;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Tools\Paths;
 use Pig\CodingAgent\Tools\ToolSet;
+use Pig\Codemode\Declarations;
 use RuntimeException;
 use Throwable;
 
 /** Interactive Antigravity agent, not a model provider. agy owns the conversation and its native tools. */
 final class AcpAgent
 {
-    private const array HOST_TOOLS = ['read', 'find', 'grep'];
+    private const string DEFAULT_ACP_MODE = 'auto';
+    private const array READ_TOOLS = ['read', 'find', 'grep'];
+    private const array HOST_TOOLS = [...self::READ_TOOLS, 'codemode'];
     private ?AgentSession $owner = null;
     private ?ExtensionContext $active = null;
     private ?AbortController $abort = null;
@@ -26,11 +30,13 @@ final class AcpAgent
     private ?string $remoteId = null;
     private ?string $workspace = null;
     private bool $canClose = false;
+    private bool $supportsImages = false;
     private bool $hostBusy = false;
     private bool $approvalBusy = false;
     private bool $prompting = false;
     private array $configOptions = [];
-    private string $text = '';
+    private ?AcpContextUsage $usage = null;
+    private ?AcpTranscript $transcript = null;
     private ?string $grantRoot = null;
     /** @var list<string> */
     private array $grantedReads = [];
@@ -47,34 +53,52 @@ final class AcpAgent
         return $this->active !== null;
     }
 
-    /** @return array{text: string, stopReason: string} */
-    public function prompt(string $prompt, ExtensionContext $ctx): array
+    public function usageLine(): ?string
     {
-        if ($prompt === '') {
+        return $this->usage?->line();
+    }
+
+    /** @param list<ImageContent> $images @return array{text: string, stopReason: string, display: array} */
+    public function prompt(string $prompt, ExtensionContext $ctx, array $images = []): array
+    {
+        if ($prompt === '' && $images === []) {
             throw new RuntimeException('Empty Antigravity prompt');
         }
-        return $this->withSession($ctx, function () use ($prompt, $ctx): array {
+        return $this->withSession($ctx, function () use ($prompt, $ctx, $images): array {
+            if ($images !== [] && !$this->supportsImages) {
+                throw new RuntimeException('This ACP server does not advertise image prompts');
+            }
+            $content = $prompt === '' ? [] : [['type' => 'text', 'text' => $prompt]];
+            foreach ($images as $image) {
+                if (!$image instanceof ImageContent) {
+                    throw new RuntimeException('Invalid ACP image attachment');
+                }
+                $content[] = ['type' => 'image', 'data' => $image->data, 'mimeType' => $image->mimeType];
+            }
             $this->prompting = true;
             $model = $this->config('model')['currentValue'] ?? null;
             $thinking = $this->config('thought_level')['currentValue'] ?? null;
-            $ctx->ui->setStatus('agy', 'Antigravity working' . ($model === null ? '' : ' · ' . $model) . ($thinking === null ? '' : ' · ' . $thinking));
+            $mode = $this->config('mode')['currentValue'] ?? null;
+            $this->transcript = new AcpTranscript($prompt, $model, $thinking, $mode, count($images));
+            $ctx->ui->setStatus('agy', 'Antigravity working' . ($model === null ? '' : ' · ' . $model) . ($thinking === null ? '' : ' · ' . $thinking) . ($mode === null ? '' : ' · ' . $mode));
+            $ctx->ui->setStatus('agy-usage', $this->usageLine());
             $result = $this->client->request('session/prompt', [
                 'sessionId' => $this->remoteId,
                 // The only content from pig is the person's raw prompt. No pig persona or replayed history.
-                'prompt' => [['type' => 'text', 'text' => $prompt]],
+                'prompt' => $content,
             ], 600, $this->abort->signal);
             $reason = $result['stopReason'] ?? null;
             if (!is_string($reason) || !in_array($reason, ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'], true)) {
                 throw new RuntimeException('ACP returned an invalid stop reason');
             }
-            return ['text' => $this->text, 'stopReason' => $reason];
+            return ['text' => $this->transcript->text(), 'stopReason' => $reason, 'display' => $this->transcript->snapshot($reason, $this->usage)];
         });
     }
 
     /** @return array{ok:bool,message:string} No model prompt is sent when selecting a config option. */
     public function configure(string $category, ExtensionContext $ctx, ?string $requested = null): array
     {
-        if (!in_array($category, ['model', 'thought_level'], true)) {
+        if (!in_array($category, ['model', 'thought_level', 'mode'], true)) {
             throw new RuntimeException('Unsupported ACP configuration category');
         }
         return $this->withSession($ctx, function () use ($category, $ctx, $requested): array {
@@ -88,6 +112,9 @@ final class AcpAgent
                     continue;
                 }
                 $label = $option['name'] . ' [' . $option['value'] . ']' . ($option['value'] === $config['currentValue'] ? ' (current)' : '');
+                if ($category === 'mode' && is_string($option['description'] ?? null) && $option['description'] !== '') {
+                    $label .= ' — ' . $option['description'];
+                }
                 $choices[$label] = $option['value'];
             }
             if ($choices === []) {
@@ -104,19 +131,7 @@ final class AcpAgent
             if ($value === null || !in_array($value, $choices, true)) {
                 return ['ok' => false, 'message' => 'Value is not offered by this ACP session.'];
             }
-            $this->abort->signal->throwIfAborted();
-            if ($value !== $config['currentValue']) {
-                $reply = $this->client->request('session/set_config_option', ['sessionId' => $this->remoteId, 'configId' => $config['id'], 'value' => $value], signal: $this->abort->signal);
-                if (!is_array($reply['configOptions'] ?? null)) {
-                    throw new RuntimeException('ACP did not return updated session configuration');
-                }
-                // The model choice can change the available thinking levels. Use the full new catalog.
-                $this->configOptions = $reply['configOptions'];
-                $config = $this->config($category);
-                if ($config === null || $config['currentValue'] !== $value) {
-                    throw new RuntimeException('ACP did not confirm the selected value');
-                }
-            }
+            $config = $this->applyConfig($category, $config, $value);
             foreach ($config['options'] as $option) {
                 if (($option['value'] ?? null) === $value && is_string($option['name'] ?? null)) {
                     return ['ok' => true, 'message' => 'Antigravity ' . $config['name'] . ': ' . $option['name'] . ' [' . $value . ']'];
@@ -124,6 +139,25 @@ final class AcpAgent
             }
             throw new RuntimeException('Selected ACP value has no display name');
         });
+    }
+
+    private function applyConfig(string $category, array $config, string $value): array
+    {
+        $this->abort->signal->throwIfAborted();
+        if ($value === $config['currentValue']) {
+            return $config;
+        }
+        $reply = $this->client->request('session/set_config_option', ['sessionId' => $this->remoteId, 'configId' => $config['id'], 'value' => $value], signal: $this->abort->signal);
+        if (!is_array($reply['configOptions'] ?? null)) {
+            throw new RuntimeException('ACP did not return updated session configuration');
+        }
+        // The model choice can change the available thinking levels. Use the full new catalog.
+        $this->configOptions = $reply['configOptions'];
+        $updated = $this->config($category);
+        if ($updated === null || $updated['currentValue'] !== $value) {
+            throw new RuntimeException('ACP did not confirm the selected value');
+        }
+        return $updated;
     }
 
     private function config(string $category): ?array
@@ -154,27 +188,36 @@ final class AcpAgent
         $this->active = $ctx;
         $controller = $this->abort = new AbortController();
         $listener = $ctx->signal?->onAbort(static fn (string $reason) => $controller->abort($reason));
-        $this->text = '';
+        $this->transcript = null;
         $this->hostApproval = null;
         try {
             $ctx->signal?->throwIfAborted();
             if ($this->client === null) {
+                $binding = AcpBinding::load($ctx);
                 $tools = array_column($this->catalog(), 'name');
                 $loadout = $ctx->session->loadout();
                 $root = ToolSet::operations() === null && $loadout !== null ? realpath($ctx->session->cwd()) : false;
                 $this->grantRoot = is_string($root) && $root !== DIRECTORY_SEPARATOR ? $root : null;
                 // An extension can replace a built-in under the same name; its semantics are
                 // not implied by that name, so it does not receive the project-wide grant.
-                $grantable = $this->grantRoot === null ? [] : array_values(array_diff($tools, $loadout->customToolNames()));
+                $grantable = $this->grantRoot === null ? [] : array_values(array_intersect(self::READ_TOOLS, array_diff($tools, $loadout->customToolNames())));
                 $label = $this->grantRoot === null ? 'Start with per-call review' : 'Allow project reads for this session';
                 $scope = $this->grantRoot === null ? 'No local project scope available; host calls require review.' : 'Grant built-in project reads inside: ' . $this->grantRoot . ' (' . ($grantable === [] ? 'none' : implode(', ', $grantable)) . ').';
-                $message = 'Antigravity uses its own native permissions in a temporary workspace. Native actions do not pass pig hooks. ' . $scope . ' Pig permission hooks still apply; ACP permission requests remain interactive.';
-                if ($ctx->ui->select('Start Antigravity ACP?' . "\n" . $message, ['Reject', $label], 60_000, 'permission') !== $label) {
+                $nativeMode = $binding === null ? 'Default native mode: auto, which may approve routine actions.' : 'Resume the saved native mode supplied by Antigravity.';
+                $message = 'Antigravity uses its own native permissions in a temporary workspace. ' . $nativeMode . ' Native actions do not pass pig hooks. ' . $scope . ' Pig permission hooks still apply; ACP permission requests remain interactive.';
+                if (in_array('codemode', $tools, true)) {
+                    $message .= ' Codemode is explicitly enabled. Each script requires approval; it may call other pig tools and is not covered by the read grant.';
+                }
+                $heading = $binding === null ? 'Start Antigravity ACP?' : 'Resume Antigravity ACP?';
+                if ($binding !== null) {
+                    $message .= ' Restore the saved official conversation without replaying pig history; its server mode is retained.';
+                }
+                if ($ctx->ui->select($heading . "\n" . $message, ['Reject', $label], 60_000, 'permission') !== $label) {
                     throw new RuntimeException('Antigravity session not approved');
                 }
                 $this->grantedReads = $grantable;
                 $controller->signal->throwIfAborted();
-                $this->start();
+                $this->start($ctx, $binding);
             }
             return $run();
         } catch (Throwable $error) {
@@ -192,18 +235,19 @@ final class AcpAgent
             $this->abort = null;
             $this->hostApproval = null;
             $this->prompting = false;
+            $this->transcript = null;
             $ctx->ui->setStatus('agy', null);
+            if ($this->client === null) {
+                $ctx->ui->setStatus('agy-usage', null);
+            }
             $ctx->ui->setWidget('agy-response', null);
         }
     }
 
-    private function start(): void
+    private function start(ExtensionContext $ctx, ?array $binding): void
     {
-        $workspace = sys_get_temp_dir() . '/pig-agy-session-' . bin2hex(random_bytes(8));
-        if (!mkdir($workspace, 0700)) {
-            throw new RuntimeException('Could not create ACP temporary workspace');
-        }
-        $this->workspace = $workspace;
+        $workspaceName = $binding['workspace'] ?? 'pig-agy-session-' . bin2hex(random_bytes(8));
+        $workspace = $this->workspace = AcpBinding::workspace($workspaceName);
         $bridge = new ToolBridge($this->catalog(...), $this->execute(...), self::HOST_TOOLS);
         $this->server = new BridgeServer($bridge);
         $this->server->start();
@@ -215,13 +259,36 @@ final class AcpAgent
             throw new RuntimeException('ACP does not support HTTP MCP');
         }
         $this->canClose = isset($caps['sessionCapabilities']['close']);
-        $session = $this->client->request('session/new', ['cwd' => $workspace, 'mcpServers' => [$this->server->descriptor()]], signal: $signal);
+        $this->supportsImages = ($caps['promptCapabilities']['image'] ?? false) === true;
+        $params = ['cwd' => $workspace, 'mcpServers' => [$this->server->descriptor()]];
+        if ($binding !== null) {
+            if (!isset($caps['sessionCapabilities']['resume'])) {
+                throw new RuntimeException('ACP cannot resume the saved conversation; use /agy close to forget it');
+            }
+            $session = $this->client->request('session/resume', ['sessionId' => $binding['sessionId'], ...$params], signal: $signal);
+            if (isset($session['sessionId']) && $session['sessionId'] !== $binding['sessionId']) {
+                throw new RuntimeException('ACP resumed a different conversation');
+            }
+            $this->remoteId = $binding['sessionId'];
+            $this->configOptions = is_array($session['configOptions'] ?? null) ? $session['configOptions'] : [];
+            $ctx->ui->notify('Antigravity conversation resumed.');
+            return;
+        }
+        $session = $this->client->request('session/new', $params, signal: $signal);
         $id = $session['sessionId'] ?? null;
         if (!is_string($id) || $id === '') {
             throw new RuntimeException('ACP session/new returned no session ID');
         }
         $this->remoteId = $id;
         $this->configOptions = is_array($session['configOptions'] ?? null) ? $session['configOptions'] : [];
+        // Use only the mode the official server advertises. Never synthesize permission replies.
+        $mode = $this->config('mode');
+        if ($mode !== null && in_array(self::DEFAULT_ACP_MODE, array_column($mode['options'], 'value'), true)) {
+            $this->applyConfig('mode', $mode, self::DEFAULT_ACP_MODE);
+        } else {
+            $this->active?->ui->notify('ACP does not offer auto mode; retaining the server mode' . ($mode === null ? '.' : ': ' . $mode['currentValue']), 'warning');
+        }
+        AcpBinding::save($ctx, $id, $workspaceName);
     }
 
     /** Do not advertise tools between turns or while a normal pig turn owns the session. */
@@ -231,7 +298,52 @@ final class AcpAgent
         if ($ctx === null || !$ctx->isIdle() || !$ctx->isProjectTrusted() || $this->abort?->signal->aborted()) {
             return [];
         }
-        return array_values(array_filter($ctx->session->allTools(), static fn (array $tool): bool => $tool['active'] && $tool['exposure'] === 'direct' && in_array($tool['name'], self::HOST_TOOLS, true)));
+        $catalog = [];
+        $codemodeOptIn = ($ctx->session->settings()?->toolExposure()['codemode'] ?? null) === 'direct';
+        foreach ($ctx->session->allTools() as $tool) {
+            if (!$tool['active'] || $tool['exposure'] !== 'direct' || !in_array($tool['name'], self::HOST_TOOLS, true)) {
+                continue;
+            }
+            if ($tool['name'] === 'codemode') {
+                // Respect the existing model-only default. A wildcard exposure is not consent
+                // to export a script runner; require an exact user/project setting.
+                if (!$codemodeOptIn) {
+                    continue;
+                }
+                // Use the prepared description (the actual callable tool declarations), not
+                // the unprepared definition with an empty catalog in allTools().
+                $prepared = null;
+                foreach ($ctx->session->agent->tools() as $activeTool) {
+                    if ($activeTool->definition()->name === 'codemode') {
+                        $prepared = $activeTool->definition();
+                        break;
+                    }
+                }
+                if ($prepared === null) {
+                    continue;
+                }
+                $tool['description'] = $prepared->description . "\nA script requires explicit approval and runs through pig's normal codemode sandbox and tool hooks.";
+                $tool['parameters'] = $prepared->parameters;
+            }
+            $catalog[] = $tool;
+        }
+        // The standard MCP catalog can carry the actual PHP signatures of common read tools.
+        // A model need not spend a separate script discovering a signature it already has.
+        $codemodeIndex = array_search('codemode', array_column($catalog, 'name'), true);
+        if ($codemodeIndex === false) {
+            return $catalog;
+        }
+        $signatures = [];
+        foreach ($catalog as $tool) {
+            if (in_array($tool['name'], self::READ_TOOLS, true)) {
+                $signatures[] = Declarations::signature(['name' => $tool['name'], 'inputSchema' => $tool['parameters']]);
+            }
+        }
+        $catalog[$codemodeIndex]['description'] .= "\nFor a single ordinary project read, prefer the direct read tool unless the user asks for a script. For related reads and searches, batch the work into one script when practical; use discovery helpers only for signatures not already known.";
+        if ($signatures !== []) {
+            $catalog[$codemodeIndex]['description'] .= "\nAvailable project read signatures:\n" . implode("\n", $signatures);
+        }
+        return $catalog;
     }
 
     private function execute(string $name, array $args): AgentToolResult
@@ -241,8 +353,12 @@ final class AcpAgent
         if (!$this->prompting || $ctx === null || $signal === null || $this->hostBusy || $this->approvalBusy || !in_array($name, array_column($this->catalog(), 'name'), true)) {
             throw new RuntimeException('Pig tool is not allowed for this ACP turn');
         }
+        $record = $this->transcript ?? throw new RuntimeException('No active ACP display record');
+        $id = $record->hostStart($name, $args);
+        $started = hrtime(true);
         $this->hostBusy = true;
         try {
+            $this->refreshPreview();
             $approved = $this->consumeHostApproval($name, $args) || $this->inGrantedScope($ctx, $name, $args);
             if (!$approved) {
                 $display = json_encode((object) $args, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -256,9 +372,17 @@ final class AcpAgent
                 throw new RuntimeException('Pig tool was disabled during confirmation');
             }
             // The original session's hooked execution path also validates arguments and permissions.
-            return $ctx->session->executeTool($name, $args, $signal);
+            $record->hostRunning($id);
+            $this->refreshPreview();
+            $result = $ctx->session->executeTool($name, $args, $signal);
+            $record->hostFinished($id, $result, (int) round((hrtime(true) - $started) / 1e6));
+            return $result;
+        } catch (Throwable $error) {
+            $record->hostFailed($id, $error->getMessage(), (int) round((hrtime(true) - $started) / 1e6));
+            throw $error;
         } finally {
             $this->hostBusy = false;
+            $this->refreshPreview();
         }
     }
 
@@ -329,6 +453,8 @@ final class AcpAgent
         $this->approvalBusy = true;
         try {
             if (!$this->ask($ctx, 'Antigravity tool permission (once)', $details)) {
+                $this->transcript?->permissionRejected($call);
+                $this->refreshPreview();
                 return $reject;
             }
             if ($this->active !== $ctx || $this->abort?->signal->aborted()) {
@@ -370,12 +496,31 @@ final class AcpAgent
             $this->configOptions = $update['configOptions'];
             return;
         }
-        $ctx = $this->active;
-        if ($ctx !== null && $this->prompting && ($update['sessionUpdate'] ?? null) === 'agent_message_chunk' && is_string($update['content']['text'] ?? null)) {
-            $this->text .= $update['content']['text'];
-            // A bounded live preview; the complete answer is displayed after the command.
-            $lines = explode("\n", $this->text);
-            $ctx->ui->setWidget('agy-response', array_map(static fn (string $line): string => mb_strimwidth($line, 0, 240, '…', 'UTF-8'), array_slice($lines, -8)));
+        if (($update['sessionUpdate'] ?? null) === 'usage_update') {
+            // This is the server's reported session state, not estimated pig model usage.
+            $this->usage = AcpContextUsage::fromUpdate($update);
+            $this->active?->ui->setStatus('agy-usage', $this->usageLine());
+            return;
+        }
+        if ($this->prompting && $this->transcript?->update($update)) {
+            $this->refreshPreview();
+        }
+    }
+
+    private function refreshPreview(): void
+    {
+        if ($this->active !== null && $this->prompting && $this->transcript !== null) {
+            $this->active->ui->setWidget('agy-response', $this->transcript->previewLines());
+        }
+    }
+
+    /** Explicit close forgets the binding; lifecycle close only disconnects the live process. */
+    public function forget(ExtensionContext $ctx): void
+    {
+        try {
+            $this->close();
+        } finally {
+            AcpBinding::forget($ctx);
         }
     }
 
@@ -389,6 +534,7 @@ final class AcpAgent
         $this->remoteId = null;
         $this->owner = null;
         $this->configOptions = [];
+        $this->usage = null;
         $this->prompting = false;
         $this->grantRoot = null;
         $this->grantedReads = [];
@@ -405,6 +551,7 @@ final class AcpAgent
             }
         } finally {
             $this->canClose = false;
+            $this->supportsImages = false;
             try {
                 $client?->close();
             } finally {

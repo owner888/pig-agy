@@ -6,7 +6,7 @@ A pure-PHP integration of Google's official Antigravity CLI with pig. ACP carrie
 
 ## Current milestone
 
-This checkout includes an experimental interactive ACP Agent mode and an offline-tested `StreamApi` Provider adapter, **not yet a selectable model provider**. Agent mode starts agy only when the person invokes `/agy chat`, `/agy model` or `/agy thinking` and approves the new session. Provider registration remains gated on verification of native agy tool permissions, including when pig has no tools enabled.
+This checkout includes an experimental interactive ACP Agent mode and an offline-tested `StreamApi` Provider adapter, **not yet a selectable model provider**. Agent mode starts agy only when the person invokes `/agy chat`, a configuration command, or sends input after explicitly enabling `/agy on`, and approves the new session. Provider registration remains gated on verification of native agy tool permissions, including when pig has no tools enabled.
 
 - Reuses pig's asynchronous JSON-RPC stdio transport for ACP.
 - An ephemeral authenticated loopback HTTP MCP endpoint advertises the currently allowed tools and checks availability on every invocation.
@@ -26,20 +26,59 @@ After loading the extension, in an interactive trusted pig project:
 ```text
 /agy model
 /agy thinking
-/agy chat Read README.md using the pig read tool and summarize it.
-/agy chat Ask a follow-up question about it.
+/agy mode
+/agy usage
+/agy on
+Read README.md using the pig read tool and summarize it.
+Ask a follow-up question about it.
+/agy off
 /agy close
 ```
 
-Use `/agy chat` without a prompt to open the editor. Each request sends only the raw message to the same official ACP conversation. No pig system prompt or transcript is replayed, and no pig model call is made. The extension offers a live response preview and displays the final answer; the official CLI retains the ACP history. Closing, switching or reloading the pig session closes the subprocess and bridge. Starting an ordinary pig model turn cancels a running ACP turn.
+`/agy on` switches ordinary interactive input to Antigravity, with an explicit status indicator. `/agy off` returns to pig and keeps an idle ACP conversation; `/agy close` closes it, forgets its binding and disables routing. The switch is session-local and off by default. Pig slash commands and extension-generated/background input are not routed. Queued ordinary pig turns are not forwarded, and ACP errors never fall back to a pig model. `/agy chat <prompt>` remains a one-off entry; without a prompt it opens the editor. User images are forwarded unchanged only if the server advertises image prompts; the display record stores their count, not a second base64 copy. Each request sends only the raw message to the same official ACP conversation. No pig system prompt or transcript is replayed, and no pig model call is made. The extension offers a live response/reasoning preview with tool status. In TUI, a completed turn is stored as a display-only custom message with the user prompt, model/effort, Markdown answer and pig-style tool cards; its model content is empty, so it does not enter another pig model's context. The official CLI retains its own ACP history. Native ACP tool notifications are observations only; pig MCP tool cards come from actual host execution, not from replaying those notifications. Host output is a bounded preview, including nested codemode call status; native raw tool arguments/results are not duplicated into the pig record. RPC/Web currently uses the text/status notification fallback because it does not render PHP custom-message components. Closing, switching or reloading the pig session closes the subprocess and bridge, not the saved binding. Starting an ordinary pig model turn cancels a running ACP turn.
 
-Only active direct `read`, `find` and `grep` are currently offered to agy. The startup dialog explicitly grants the currently active built-in read tools for the local project in that ACP session. Existing paths are resolved before checking the scope; outside paths, symlinks escaping the project, newly activated tools, custom replacements and remote tool operations are not covered by that grant. A one-time ACP approval for the exact same MCP tool and arguments also avoids a duplicate host dialog; the receipt is consumed once. Other calls require a separate host review. Every host invocation still uses pig's existing tool pipeline and permission hooks. ACP permission requests themselves always require a one-time selection; the default menu choice is Reject. No write, shell or model-only tools are exported. In particular, `codemode` is intentionally `model-only` in pig and cannot be called via `executeTool()`; a supported host API is needed before exposing it here.
+### Resume an ACP conversation
+
+When pig saves a session, pig-agy stores only the opaque official ACP conversation ID and its generated temporary-workspace name in a local custom entry, outside model context. ACP-only sessions are persisted using pig's existing session mechanism even when no pig model has run. Reopening the same pig session and sending a prompt (or selecting a configuration) resumes the official conversation via `session/resume` after explicit project/tool scope approval. No prior messages are replayed to either model; the server's current model, thinking and mode are retained. A fresh MCP bridge is supplied, and local permission grants are not restored automatically.
+
+The binding is scoped to the pig session ID, not its branch: `/tree` does not rewind the independent ACP history, and a fork/new pig session does not inherit the remote conversation. `/agy close` forgets the binding. If the server refuses resume, the extension reports it rather than silently starting a new conversation. The temporary native workspace is reused when present (or recreated empty after OS cleanup); it is not durable project storage. `--no-session` has no persistent binding. Real CLI 1.5.22 resumed an empty conversation after closing it and restarting the subprocess, without a model prompt.
+
+Active direct `read`, `find` and `grep` are offered to agy by default; `codemode` can be explicitly enabled as described below. The startup dialog explicitly grants the currently active built-in read tools for the local project in that ACP session. Existing paths are resolved before checking the scope; outside paths, symlinks escaping the project, newly activated tools, custom replacements and remote tool operations are not covered by that grant. A one-time ACP approval for the exact same MCP tool and arguments also avoids a duplicate host dialog; the receipt is consumed once. Other calls require a separate host review. Every host invocation still uses pig's existing tool pipeline and permission hooks. ACP permission requests themselves always require a one-time selection; the default menu choice is Reject. No write, shell or model-only tools are exported directly.
 
 agy runs in a temporary workspace with `--sandbox`, using its own native permissions (including pre-existing grants). Native agy actions **do not pass pig's tool hooks**. The temporary workspace is not a guarantee that native actions cannot access other permitted paths. First-session approval explains this distinction. Headless, untrusted and incognito pig sessions are refused. The default model is the CLI's current selection until the operator changes it.
 
 `/agy model` and `/agy thinking` open pickers using the official ACP session's `configOptions`. An exact advertised ID may also be supplied, e.g. `/agy model <id>` or `/agy thinking <level>`. Selection changes only the requested ACP session configuration and does not send a model prompt. Choosing a model refreshes the thinking options returned by the server; unavailable values are rejected locally. Existing ACP conversation history is retained. If no session exists, the first selection opens the same approved session as chat.
 
+New ACP Agent sessions request the official `auto` execution mode by default, with `--sandbox` still enabled. `/agy mode` selects among the modes actually offered by the server; `/agy mode default`, `/agy mode plan` or `/agy mode auto` can select an advertised ID directly. The chosen mode lasts for the current session and appears in the response header. If `auto` is not offered, pig-agy reports that it retained the server mode. Auto is agy's own routine-action policy, not unconditional permission approval: mandatory ACP requests and pig's tool/script approval rules remain unchanged. Verified by a real CLI 1.5.22 empty-session configuration request. A subsequent live codemode request in `auto` still produced an ACP confirmation (`agy_tool_safety`, unsupported custom tool), even with the official MCP allow rule configured. Auto does not remove that confirmation.
+
 For ordinary ACP MCP prompts, the operator can use Antigravity's official `/permissions` tool rules (for example `mcp(pig-tools/read)`, `mcp(pig-tools/find)`, `mcp(pig-tools/grep)`). This extension does not change the CLI's permission settings or override a mandatory confirmation. The local project grant expires when the ACP conversation closes.
+
+## Optional codemode
+
+Codemode is inactive and `model-only` by default in pig. To make it callable through ACP, explicitly opt in using pig's existing project settings (`.pig/settings.json`):
+
+```json
+{
+  "defaultTools": ["+codemode"],
+  "toolExposure": {"codemode": "direct"}
+}
+```
+
+Merge these keys into existing settings, preserving other tool choices. Use this only in a trusted project. Restart pig after the change. Then, for example:
+
+```text
+/agy chat Use pig's codemode to read README.md through the read tool, then summarize it.
+```
+
+The bridge requires the exact `toolExposure.codemode` entry and an active direct codemode tool. A wildcard exposure or activation alone is not sufficient. The extension never changes this setting itself. Changing the exposure also makes codemode callable by other extensions in that pig session; remove the override to restore `model-only`.
+
+Each script requires explicit review of its code, either through a matching one-time ACP permission or a host dialog. Codemode is excluded from the project read grant and can reach any tools that pig normally makes callable to its scripts, including tools with side effects. The existing codemode sandbox, nested tool validation and pig permission hooks remain in charge. Do not grant a script unless its contents are acceptable. No second PHP runner or pig core modification is used. The MCP description includes the currently available read/search PHP signatures and recommends batching related work into one script, or using direct read for a single ordinary read. This avoids unnecessary discovery-only scripts without changing permissions. Default-off and exact opt-in, script rejection, successful nested read and nested hook denial are verified offline.
+
+## Usage and quota
+
+`/agy usage` queries the official `agy usage --json` subcommand on demand. The same quota source is available as **Antigravity CLI** in pig's `/usage` and Web Usage panel. Its weekly and five-hour remaining fractions and reset times are taken from the CLI's actual quota groups; unknown reset times remain unknown. No internal quota API or background polling is used.
+
+When ACP sends `usage_update`, pig-agy displays the last reported context usage (`used / size`) in a separate status line and includes it in completed TUI records. A cumulative cost is shown only if ACP reports an amount and currency. This is not pig's own token ledger or per-turn billing and is not mixed into it; when no value is reported, nothing is estimated. `/agy usage` also shows the current last-reported ACP context when available. `/agy off` or `/agy close` clears the separate indicator.
 
 ## Local diagnostics
 
@@ -71,13 +110,13 @@ Real CLI 1.5.22 probes reached ACP confirmation for the MCP echo tool. The first
 With a pig checkout including its development dependencies next to this directory:
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/ProviderTest.php tests/AgentModeTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/ProviderTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php
 ```
 
-Set `PIG_DIR` if the pig checkout is elsewhere. The fixture starts a real PHP subprocess speaking ACP, connects to the local MCP bridge, discovers and invokes a synthetic echo tool, and emits text and reasoning updates. The Provider tests use the actual pig Agent Loop and a real `tool_call` permission hook. Tests also cover revoked tools, invalid arguments, missing authorization, mismatched tool results, abort, child exit and explicit API authentication without consumer fallback. Agent mode tests exercise actual pig read/search tools in a temporary project, repeated prompts in one ACP conversation, dynamic model/thinking selection and updates, scoped grants, one-time approval receipts, outside/symlink denials, host hooks and live tool removal; search tools report their normal missing-dependency error if fd/rg are absent. No account or model requests are needed.
+Set `PIG_DIR` if the pig checkout is elsewhere. The fixture starts a real PHP subprocess speaking ACP, connects to the local MCP bridge, discovers and invokes a synthetic echo tool, and emits text and reasoning updates. The Provider tests use the actual pig Agent Loop and a real `tool_call` permission hook. Tests also cover revoked tools, invalid arguments, missing authorization, mismatched tool results, abort, child exit and explicit API authentication without consumer fallback. Agent mode tests exercise actual pig read/search tools in a temporary project, repeated prompts in one ACP conversation, dynamic model/thinking/mode selection and updates, scoped grants, one-time approval receipts, outside/symlink denials, host hooks and live tool removal; search tools report their normal missing-dependency error if fd/rg are absent. Transcript tests verify native observation/host card deduplication, partial status handling, actual TUI rendering and exclusion from pig's model context. Input routing tests verify explicit opt-in, raw text and image forwarding, slash/background exclusion, and no fallback after refusal. Resume tests reopen a real pig session file and restore a fixture ACP conversation across two subprocesses, retaining mode, refreshing the bridge, and refusing cross-session bindings or implicit replacement after resume errors. Usage tests cover the official quota shape, unknown reset times, actual ACP context updates and absent cost; the real CLI quota fetch is also verified independently. No account or model requests are needed.
 
 ## Before enabling the Provider
 
-The synthetic ACP/MCP round trip is verified on a signed-in CLI. The developer also verified interactive `/agy chat` with the pig read tool in a separate live terminal after scoped-grant deduplication. The native-tool permission boundaries and remaining host tools still need separate live verification. The API-authenticated Provider additionally needs model discovery, exact usage reporting, and end-to-end tests for codemode and other active extension tools. A subscription-facing ACP client must keep Antigravity's agent loop and supported permission semantics intact. Neither path may bypass pig permissions or Google service restrictions.
+The synthetic ACP/MCP round trip is verified on a signed-in CLI. The developer also verified interactive `/agy chat` with the pig read tool in a separate live terminal after scoped-grant deduplication. The native-tool permission boundaries and remaining host tools still need separate live verification. The API-authenticated Provider additionally needs model discovery and exact usage reporting. Agent-mode codemode nested read is also verified in a real interactive terminal: the developer reported the file summary and the official ACP log confirmed approved codemode calls. Other active extension tools still need live verification. A subscription-facing ACP client must keep Antigravity's agent loop and supported permission semantics intact. Neither path may bypass pig permissions or Google service restrictions.
 
 References: [Antigravity ACP](https://antigravity.google/docs/cli/acp/), [ACP session setup](https://agentclientprotocol.com/protocol/session-setup), [Antigravity MCP](https://antigravity.google/docs/mcp/).

@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-当前包含实验性交互式 ACP Agent 模式及经过离线测试的 `StreamApi` Provider 适配器，**尚未注册可选择的模型 Provider**。Agent 模式仅在操作者执行 `/agy chat`、`/agy model` 或 `/agy thinking` 并确认新会话时启动 agy。Provider 仍须先验证真实 agy 原生工具权限限制（包括 pig 禁用所有工具的情况），才会开放注册。
+当前包含实验性交互式 ACP Agent 模式及经过离线测试的 `StreamApi` Provider 适配器，**尚未注册可选择的模型 Provider**。Agent 模式仅在操作者执行 `/agy chat`、配置命令，或明确开启 `/agy on` 后发送普通输入并确认新会话时启动 agy。Provider 仍须先验证真实 agy 原生工具权限限制（包括 pig 禁用所有工具的情况），才会开放注册。
 
 - 复用 pig 的异步 JSON-RPC stdio 传输实现 ACP。
 - 临时本地回环 HTTP MCP 服务需要认证，仅发布当前允许的工具，调用时再次校验可用性。
@@ -26,20 +26,59 @@
 ```text
 /agy model
 /agy thinking
-/agy chat 使用 pig 的 read 工具读取 README.md 并总结。
-/agy chat 继续介绍其中的功能。
+/agy mode
+/agy usage
+/agy on
+使用 pig 的 read 工具读取 README.md 并总结。
+继续介绍其中的功能。
+/agy off
 /agy close
 ```
 
-不带提示词的 `/agy chat` 会打开编辑器。每次请求只将用户原始消息发送给同一个官方 ACP 会话，不重放 pig 系统提示词或历史，不调用 pig 模型。扩展提供实时回复预览及最终答案展示；ACP 历史由官方 CLI 保存。关闭、切换或重新加载 pig 会话时，会关闭子进程及工具桥。开始普通 pig 模型轮次时，将取消运行中的 ACP 轮次。
+`/agy on` 将普通交互输入切换至 Antigravity，底部状态明确显示当前路由。`/agy off` 恢复 pig 并保留空闲的 ACP 会话；`/agy close` 则关闭会话、忘记绑定并禁用路由。该开关仅在当前会话有效，默认关闭。pig 的斜杠命令及扩展生成的后台输入不转发，不将普通 pig 排队消息发给 ACP，ACP 请求失败也不会回退到 pig 模型。`/agy chat <prompt>` 仍可单次发送，不带提示词则打开编辑器。仅在服务端声明支持图片输入时原样转发用户附件，展示记录保存图片数量，不重复保存 base64。每次请求只将用户原始消息发送给同一个官方 ACP 会话，不重放 pig 系统提示词或历史，不调用 pig 模型。扩展提供实时回复、思考及工具状态预览。在 TUI 中，完成的轮次会保存为仅用于展示的自定义消息，包含用户提示词、模型及思考等级、Markdown 回答和 pig 风格工具卡片；模型内容为空，不进入其他 pig 模型上下文。官方 CLI 保留自己的 ACP 历史。原生 ACP 工具事件只用于展示，pig MCP 工具卡片来自实际宿主执行，不重放事件执行工具。宿主输出为有限长度预览，包含 codemode 嵌套调用状态；不重复保存 agy 原生工具的原始参数或结果。RPC/Web 暂时使用文本及状态通知，因为其不渲染 PHP 自定义消息组件。关闭、切换或重新加载 pig 会话时，会关闭子进程及工具桥，不清除已保存的绑定。开始普通 pig 模型轮次时，将取消运行中的 ACP 轮次。
 
-当前仅发布已激活的直接调用工具 `read`、`find` 和 `grep`。首次启动对话框明确授权本次 ACP 会话读取本地项目中当前启用的内置只读工具；先解析实际路径再检查范围，项目外路径、指向项目外的符号链接、后续激活的工具、自定义替代工具及远程工具操作不属于该授权。已经在 ACP 中明确批准的相同 MCP 工具及参数不再重复弹出宿主确认，单次授权使用后失效。其他调用仍需宿主单独审核。每次宿主调用始终经过 pig 现有工具执行流程及权限 Hooks。ACP 自身权限请求仍需明确选择一次性授权，菜单默认选择 Reject。不导出写入、Shell 或 `model-only` 工具。尤其 `codemode` 在 pig 中明确标记为 `model-only`，不能通过 `executeTool()` 调用；需要受支持的宿主接口后才能提供。
+### 恢复 ACP 会话
+
+pig 保存会话时，pig-agy 在本地自定义条目中仅记录官方 ACP 会话的不透明 ID 及生成的临时工作区名称，不进入模型上下文。即使从未调用 pig 模型，ACP-only 会话也通过 pig 已有会话机制持久化。重新打开同一 pig 会话后，发送提示词或选择配置时，经明确确认当前项目工具授权后，通过 `session/resume` 恢复官方会话。不向任何模型重放历史，保留服务端当前模型、思考等级和执行模式。重新建立 MCP 桥，本地权限授权不会自动恢复。
+
+绑定属于 pig 会话 ID，而非分支：`/tree` 不会回退独立的 ACP 历史，fork 或新建 pig 会话不会继承远程会话。`/agy close` 忘记绑定。服务端拒绝恢复时明确报错，不会偷偷新建会话。临时原生工作区存在时复用，被系统清理后将重建为空目录，它不是持久项目存储。`--no-session` 不保存绑定。真实 CLI 1.5.22 已验证关闭空会话并重启子进程后的恢复，无需模型提示词。
+
+默认发布已激活的直接调用工具 `read`、`find` 和 `grep`；可按下文显式启用 `codemode`。首次启动对话框明确授权本次 ACP 会话读取本地项目中当前启用的内置只读工具；先解析实际路径再检查范围，项目外路径、指向项目外的符号链接、后续激活的工具、自定义替代工具及远程工具操作不属于该授权。已经在 ACP 中明确批准的相同 MCP 工具及参数不再重复弹出宿主确认，单次授权使用后失效。其他调用仍需宿主单独审核。每次宿主调用始终经过 pig 现有工具执行流程及权限 Hooks。ACP 自身权限请求仍需明确选择一次性授权，菜单默认选择 Reject。不直接导出写入、Shell 或 `model-only` 工具。
 
 agy 通过 `--sandbox` 在临时工作区运行，仍使用自身原生权限（包括既有授权）。agy 原生操作**不经过 pig 权限 Hook**，临时工作区不保证原生操作不能访问其他已获授权的路径。首次会话确认会明确说明这一区别。拒绝无交互界面、不受信任或隐私模式的 pig 会话。操作者未切换模型时使用 CLI 当前的模型选择。
 
 `/agy model` 和 `/agy thinking` 使用官方 ACP 会话的 `configOptions` 打开选择菜单，也可以指定服务端声明的准确 ID，例如 `/agy model <id>` 或 `/agy thinking <level>`。选择只修改所请求的 ACP 会话配置，不发送模型提示词；切换模型后使用服务端返回的新思考等级选项，不可用值会在本地拒绝。保留现有 ACP 会话历史。如果会话尚未创建，首次选择将打开与 chat 相同的已获授权会话。
 
+新 ACP Agent 会话默认请求官方 `auto` 执行模式，保留 `--sandbox`。`/agy mode` 可选择服务端实际提供的模式，也可直接指定已声明的 ID，例如 `/agy mode default`、`/agy mode plan` 或 `/agy mode auto`。选择在当前会话内生效，并显示在回复标题中。如果服务端未提供 auto，扩展会提示保留服务端模式。Auto 是 agy 自身的常规操作权限策略，不是无条件批准；必需的 ACP 确认与 pig 工具、脚本审核规则保持不变。已通过真实 CLI 1.5.22 的空会话配置请求验证。随后实际以 `auto` 调用 codemode 时，即使配置了官方 MCP 允许规则，`agy_tool_safety` 仍对自定义工具发出 ACP 确认；auto 不会消除此确认。
+
 对于普通 ACP MCP 权限提示，可通过 Antigravity 官方 `/permissions` 工具规则配置，例如 `mcp(pig-tools/read)`、`mcp(pig-tools/find)`、`mcp(pig-tools/grep)`。扩展不会修改 CLI 的权限设置，也不会覆盖必须确认的请求。ACP 会话关闭后，项目只读授权失效。
+
+## 可选 codemode
+
+pig 默认注册的 codemode 未激活且为 `model-only`。需要通过 ACP 调用时，可在 pig 现有项目配置 `.pig/settings.json` 中显式启用：
+
+```json
+{
+  "defaultTools": ["+codemode"],
+  "toolExposure": {"codemode": "direct"}
+}
+```
+
+请将这些键合并到已有配置中，保留其他工具设置，仅在受信任项目中使用。修改后重启 pig，例如：
+
+```text
+/agy chat 使用 pig 的 codemode，通过 read 工具读取 README.md 并总结。
+```
+
+工具桥要求精确的 `toolExposure.codemode` 条目，且 codemode 处于已激活的 `direct` 状态。通配符 exposure 或单纯激活均不足以导出。扩展不自行修改设置。此配置也使该 pig 会话中的其他扩展能够调用 codemode；删除覆盖项即可恢复 `model-only`。
+
+每段脚本均需明确审核代码，通过精确匹配的 ACP 单次批准或宿主对话框授权。codemode 不属于项目只读授权，可访问 pig 正常提供给脚本的工具，包括可能产生副作用的工具。保持现有 codemode 沙箱、嵌套工具校验及 pig 权限 Hooks，仅批准可接受的脚本内容。不另建 PHP 执行器，不修改 pig 核心。MCP 描述直接提供当前可用读取及搜索工具的 PHP 签名，推荐相关操作合并为一段脚本、单次普通读取优先直接 read，减少仅为发现工具签名而执行的脚本，不改变权限。默认不导出、精确启用、脚本拒绝、嵌套读取成功及嵌套 Hook 拒绝均已离线验证。
+
+## 用量与额度
+
+`/agy usage` 按需调用官方 `agy usage --json` 子命令，同一额度来源以 **Antigravity CLI** 名称出现在 pig 的 `/usage` 与 Web Usage 面板。每周和五小时剩余额度及重置时间均直接取自 CLI 的实际额度分组，未知重置时间保持未知。不调用内部额度 API，不进行后台轮询。
+
+ACP 返回 `usage_update` 时，pig-agy 在独立状态栏显示最近一次报告的上下文使用量（`used / size`），并在完成的 TUI 记录中保留该值；只有 ACP 明确报告金额和币种时才显示累计成本。这不是 pig 自身的 Token 账本或单轮计费，不混入其统计；没有报告值时不进行估算。`/agy usage` 也会显示已有的 ACP 上下文报告。`/agy off` 或 `/agy close` 清除独立指示器。
 
 ## 本地诊断
 
@@ -71,13 +110,13 @@ php scripts/probe-tool.php --live
 相邻目录有包含开发依赖的 pig 源码时执行：
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/ProviderTest.php tests/AgentModeTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/BridgeTest.php tests/ProviderTest.php tests/AgentModeTest.php tests/TranscriptTest.php tests/InputRouterTest.php tests/ResumeTest.php tests/UsageTest.php
 ```
 
-可用 `PIG_DIR` 指定其他 pig 源码目录。测试启动真实 PHP 模拟 ACP 子进程，连接本地 MCP 桥，发现并执行模拟 echo 工具，返回文本和思考事件。Provider 测试使用真实 pig Agent Loop 及 `tool_call` 权限 Hook。另测试禁用工具、非法参数、无认证请求、工具结果不匹配、取消、进程退出，以及明确使用 API 认证且不回退个人 OAuth。Agent 模式测试使用临时项目中的真实 pig 读取及搜索工具，验证同一 ACP 会话的多轮提示、动态模型及思考等级选择和更新、范围授权、单次授权凭证、项目外及符号链接的拒绝、宿主 Hooks 和动态禁用工具；未安装 fd/rg 时验证原工具的正常缺失依赖错误。不需要账号或模型请求。
+可用 `PIG_DIR` 指定其他 pig 源码目录。测试启动真实 PHP 模拟 ACP 子进程，连接本地 MCP 桥，发现并执行模拟 echo 工具，返回文本和思考事件。Provider 测试使用真实 pig Agent Loop 及 `tool_call` 权限 Hook。另测试禁用工具、非法参数、无认证请求、工具结果不匹配、取消、进程退出，以及明确使用 API 认证且不回退个人 OAuth。Agent 模式测试使用临时项目中的真实 pig 读取及搜索工具，验证同一 ACP 会话的多轮提示、动态模型、思考等级及执行模式选择和更新、范围授权、单次授权凭证、项目外及符号链接的拒绝、宿主 Hooks 和动态禁用工具；未安装 fd/rg 时验证原工具的正常缺失依赖错误。会话展示测试验证原生事件与宿主卡片去重、不完整状态处理、实际 TUI 渲染以及不进入 pig 模型上下文。输入路由测试验证显式开启、原始文本与图片转发、斜杠及后台输入排除，以及拒绝后不回退到其他模型。恢复测试重新打开真实 pig 会话文件，在两次模拟 ACP 子进程间恢复会话，保留执行模式、刷新工具桥并拒绝跨会话绑定或恢复失败后的隐式新建。用量测试覆盖官方额度格式、未知重置时间、实际 ACP 上下文更新及缺失费用；真实 CLI 额度获取也已独立验证。不需要账号或模型请求。
 
 ## 开放 Provider 前
 
-已登录 CLI 上的 ACP/MCP 合成工具完整链路已验证通过，范围授权及去重修改后，开发者另开终端实际验证了交互式 `/agy chat` 使用 pig read 工具。原生工具权限边界及其他宿主工具仍需单独进行真实验证。API 认证 Provider 还需实现模型发现、精确用量统计及 codemode 等其他启用工具的端到端验证。订阅 ACP 客户端必须保留 Antigravity 的 Agent Loop 和受支持的权限语义，两种接入均不得绕过 pig 权限或 Google 服务限制。
+已登录 CLI 上的 ACP/MCP 合成工具完整链路已验证通过，范围授权及去重修改后，开发者另开终端实际验证了交互式 `/agy chat` 使用 pig read 工具。原生工具权限边界及其他宿主工具仍需单独进行真实验证。API 认证 Provider 还需实现模型发现和精确用量统计。Agent 模式的 codemode 嵌套读取也已在真实交互终端验证：开发者报告了文件总结，官方 ACP 日志确认了 codemode 的批准调用。其他启用工具仍需进行真实验证。订阅 ACP 客户端必须保留 Antigravity 的 Agent Loop 和受支持的权限语义，两种接入均不得绕过 pig 权限或 Google 服务限制。
 
 参考：[Antigravity ACP](https://antigravity.google/docs/cli/acp/)、[ACP 会话协议](https://agentclientprotocol.com/protocol/session-setup)、[Antigravity MCP](https://antigravity.google/docs/mcp/)。

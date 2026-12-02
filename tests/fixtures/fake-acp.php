@@ -9,7 +9,16 @@ $authenticatedProvider = false;
 $conversationTurns = 0;
 $model = 'fixture-fast';
 $thinking = 'low';
-function configOptions(string $model, string $thinking): array
+$executionMode = 'default';
+$statePath = $argv[1] ?? null;
+$fixtureCwd = null;
+function persistFixture(?string $path, ?string $cwd, int $turns, string $model, string $thinking, string $mode): void
+{
+    if ($path !== null) {
+        file_put_contents($path, json_encode(['cwd' => $cwd, 'turns' => $turns, 'model' => $model, 'thinking' => $thinking, 'mode' => $mode], JSON_THROW_ON_ERROR));
+    }
+}
+function configOptions(string $model, string $thinking, string $executionMode): array
 {
     return [
         ['id' => 'fixture-model-slot', 'name' => 'Model', 'category' => 'model', 'type' => 'select', 'currentValue' => $model, 'options' => [
@@ -18,6 +27,11 @@ function configOptions(string $model, string $thinking): array
         ['id' => 'fixture-effort-slot', 'name' => 'Thinking Level', 'category' => 'thought_level', 'type' => 'select', 'currentValue' => $thinking, 'options' => $model === 'fixture-deep' ? [
             ['value' => 'medium', 'name' => 'Medium'], ['value' => 'high', 'name' => 'High'],
         ] : [['value' => 'low', 'name' => 'Low'], ['value' => 'medium', 'name' => 'Medium']]],
+        ['id' => 'fixture-mode-slot', 'name' => 'Mode', 'category' => 'mode', 'type' => 'select', 'currentValue' => $executionMode, 'options' => [
+            ['value' => 'default', 'name' => 'Default', 'description' => 'Ask before edits.'],
+            ['value' => 'auto', 'name' => 'Auto', 'description' => 'Approve routine actions.'],
+            ['value' => 'plan', 'name' => 'Plan', 'description' => 'Plan carefully.'],
+        ]],
     ];
 }
 function reply(array $message): void
@@ -55,7 +69,7 @@ while (($line = fgets(STDIN)) !== false) {
     }
     switch ($msg['method'] ?? '') {
         case 'initialize':
-            reply(['id' => $msg['id'], 'result' => ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['systemPrompt' => new stdClass(), 'close' => new stdClass()], 'promptCapabilities' => ['image' => true]], 'authMethods' => [['id' => 'gemini-api-key'], ['id' => 'oauth-personal']]]]);
+            reply(['id' => $msg['id'], 'result' => ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['systemPrompt' => new stdClass(), 'close' => new stdClass(), 'resume' => new stdClass()], 'promptCapabilities' => ['image' => true]], 'authMethods' => [['id' => 'gemini-api-key'], ['id' => 'oauth-personal']]]]);
             break;
         case 'authenticate':
             $authenticatedProvider = ($msg['params']['methodId'] ?? null) === 'gemini-api-key';
@@ -65,6 +79,8 @@ while (($line = fgets(STDIN)) !== false) {
             $conversationTurns = 0;
             $model = 'fixture-fast';
             $thinking = 'low';
+            $executionMode = 'default';
+            $fixtureCwd = $msg['params']['cwd'];
             if (isset($msg['params']['systemPrompt']) && !$authenticatedProvider) {
                 reply(['id' => $msg['id'], 'error' => ['code' => -32000, 'message' => 'Fixture requires explicit API authentication']]);
                 break;
@@ -73,17 +89,38 @@ while (($line = fgets(STDIN)) !== false) {
             $unauthorized = mcp($server, 'tools/list', authenticated: false);
             $init = mcp($server, 'initialize', ['protocolVersion' => '2025-03-26']);
             $tools = mcp($server, 'tools/list');
-            reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'unauthorized' => $unauthorized['status'], 'init' => $init['body'], 'tools' => $tools['body']['result']['tools'], 'configOptions' => configOptions($model, $thinking)]]);
+            persistFixture($statePath, $fixtureCwd, $conversationTurns, $model, $thinking, $executionMode);
+            reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'unauthorized' => $unauthorized['status'], 'init' => $init['body'], 'tools' => $tools['body']['result']['tools'], 'configOptions' => configOptions($model, $thinking, $executionMode)]]);
+            break;
+        case 'session/resume':
+            if ($statePath === null || !is_file($statePath) || ($msg['params']['sessionId'] ?? null) !== 'fixture-session') {
+                reply(['id' => $msg['id'], 'error' => ['code' => -32002, 'message' => 'Fixture conversation not found']]);
+                break;
+            }
+            $state = json_decode(file_get_contents($statePath), true, flags: JSON_THROW_ON_ERROR);
+            if (($msg['params']['cwd'] ?? null) !== $state['cwd']) {
+                reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Fixture workspace changed']]);
+                break;
+            }
+            $fixtureCwd = $state['cwd'];
+            $conversationTurns = $state['turns'];
+            $model = $state['model'];
+            $thinking = $state['thinking'];
+            $executionMode = $state['mode'];
+            $server = $msg['params']['mcpServers'][0];
+            reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'configOptions' => configOptions($model, $thinking, $executionMode)]]);
             break;
         case 'session/set_config_option':
             $params = $msg['params'];
             $valid = false;
-            foreach (configOptions($model, $thinking) as $option) {
+            foreach (configOptions($model, $thinking, $executionMode) as $option) {
                 if ($option['id'] === ($params['configId'] ?? null) && in_array($params['value'] ?? null, array_column($option['options'], 'value'), true)) {
                     $valid = true;
                     if ($option['category'] === 'model') {
                         $model = $params['value'];
                         $thinking = $model === 'fixture-deep' ? 'medium' : 'low';
+                    } elseif ($option['category'] === 'mode') {
+                        $executionMode = $params['value'];
                     } else {
                         $thinking = $params['value'];
                     }
@@ -100,10 +137,23 @@ while (($line = fgets(STDIN)) !== false) {
                 reply(['id' => $msg['id'], 'error' => ['code' => -32603, 'message' => 'Host executed a tool during configuration']]);
                 break;
             }
-            reply(['id' => $msg['id'], 'result' => ['configOptions' => configOptions($model, $thinking)]]);
+            persistFixture($statePath, $fixtureCwd, $conversationTurns, $model, $thinking, $executionMode);
+            reply(['id' => $msg['id'], 'result' => ['configOptions' => configOptions($model, $thinking, $executionMode)]]);
             break;
         case 'session/prompt':
             $prompt = $msg['params']['prompt'][0]['text'] ?? '';
+            if ($prompt === 'fixture-agent-image') {
+                $blocks = $msg['params']['prompt'];
+                if (count($blocks) !== 2 || ($blocks[1]['type'] ?? null) !== 'image' || ($blocks[1]['mimeType'] ?? null) !== 'image/png' || ($blocks[1]['data'] ?? null) !== 'aW1hZ2UtZml4dHVyZQ==') {
+                    reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Image fixture not forwarded unchanged']]);
+                    break;
+                }
+                $conversationTurns++;
+                persistFixture($statePath, $fixtureCwd, $conversationTurns, $model, $thinking, $executionMode);
+                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => 'Turn ' . $conversationTurns . ': image received']]]]);
+                reply(['id' => $msg['id'], 'result' => ['stopReason' => 'end_turn']]);
+                break;
+            }
             if (str_starts_with($prompt, 'fixture-agent-')) {
                 if ($authenticatedProvider || count($msg['params']['prompt']) !== 1) {
                     reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Agent mode must send just the raw user prompt']]);
@@ -111,7 +161,11 @@ while (($line = fgets(STDIN)) !== false) {
                 }
                 $conversationTurns++;
                 $mode = substr($prompt, strlen('fixture-agent-'));
-                $name = str_starts_with($mode, 'read-') ? 'read' : $mode;
+                $name = match (true) {
+                    str_starts_with($mode, 'read-') => 'read',
+                    str_starts_with($mode, 'codemode-') => 'codemode',
+                    default => $mode,
+                };
                 $args = match ($name) {
                     'read' => ['path' => match ($mode) {
                         'read-outside', 'read-outside-approved', 'read-outside-twice', 'read-mismatch' => '../outside.txt',
@@ -121,15 +175,23 @@ while (($line = fgets(STDIN)) !== false) {
                     }],
                     'find' => ['pattern' => '*.txt'],
                     'grep' => ['pattern' => 'sample', 'path' => '.'],
-                    'codemode' => ['code' => 'return $tools->read(["path" => "sample.txt"]);'],
+                    'codemode' => ['code' => $mode === 'codemode-blocked' ? 'return $tools->read(["path" => "blocked.txt"]);' : 'return $tools->read(["path" => "sample.txt"]);'],
                     default => [],
                 };
                 $tools = mcp($server, 'tools/list')['body']['result']['tools'];
                 if (!in_array($name, array_column($tools, 'name'), true)) {
                     $text = 'not exposed';
+                } elseif ($mode === 'codemode-catalog') {
+                    $text = array_column($tools, 'description', 'name')['codemode'];
                 } else {
+                    if ($mode === 'read') {
+                        reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_thought_chunk', 'content' => ['type' => 'text', 'text' => 'Fixture reasoning']]]]);
+                        reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call', 'toolCallId' => 'native-observation', 'title' => 'Fixture native action', 'status' => 'pending', 'rawInput' => ['private' => 'native raw data not persisted']]]]);
+                        reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call_update', 'toolCallId' => 'native-observation', 'status' => 'completed']]]);
+                    }
+                    reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call', 'toolCallId' => 'mcp-observation', 'name' => 'mcp_pig-tools_' . $name, 'title' => 'Run mcp_pig-tools_' . $name, 'status' => 'pending']]]);
                     $approved = true;
-                    if (!in_array($mode, ['read-no-acp', 'read-outside', 'read-symlink', 'read-blocked'], true)) {
+                    if (!in_array($mode, ['read-no-acp', 'read-outside', 'read-symlink', 'read-blocked', 'codemode-no-acp', 'codemode-blocked'], true)) {
                         $declared = $mode === 'read-mismatch' ? ['path' => 'sample.txt'] : $args;
                         reply(['id' => 'agent-permission', 'method' => 'session/request_permission', 'params' => [
                             'sessionId' => 'fixture-session',
@@ -143,17 +205,23 @@ while (($line = fgets(STDIN)) !== false) {
                         $text = 'ACP permission denied';
                     } else {
                         $result = mcp($server, 'tools/call', ['name' => $name, 'arguments' => $args]);
-                        $text = $result['body']['result']['content'][0]['text'] ?? 'missing tool response';
+                        $content = $result['body']['result']['content'] ?? [];
+                        $text = $content === [] ? 'missing tool response' : implode("\n", array_column($content, 'text'));
                         if ($mode === 'read-outside-twice') {
                             $second = mcp($server, 'tools/call', ['name' => $name, 'arguments' => $args]);
                             $text .= ' / ' . ($second['body']['result']['content'][0]['text'] ?? 'missing tool response');
                         }
                     }
+                    reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call_update', 'toolCallId' => 'mcp-observation', 'status' => $approved ? 'completed' : 'failed']]]);
+                }
+                if ($mode === 'read') {
+                    reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'usage_update', 'used' => 1200, 'size' => 200000]]]);
                 }
                 if ($mode === 'read-config-update') {
                     $thinking = 'medium';
-                    reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'config_option_update', 'configOptions' => configOptions($model, $thinking)]]]);
+                    reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'config_option_update', 'configOptions' => configOptions($model, $thinking, $executionMode)]]]);
                 }
+                persistFixture($statePath, $fixtureCwd, $conversationTurns, $model, $thinking, $executionMode);
                 reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => 'Turn ' . $conversationTurns . ': ' . $text]]]]);
                 reply(['id' => $msg['id'], 'result' => ['stopReason' => 'end_turn']]);
                 break;
