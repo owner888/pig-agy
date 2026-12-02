@@ -5,18 +5,71 @@ declare(strict_types=1);
 use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\Mcp\Transports\StdioTransport;
+use PigAgy\AcpAgent;
 use PigAgy\AcpClient;
 
 require_once __DIR__ . '/../src/AcpClient.php';
 require_once __DIR__ . '/../src/ToolBridge.php';
 require_once __DIR__ . '/../src/BridgeServer.php';
+require_once __DIR__ . '/../src/AcpAgent.php';
 
 return static function (ExtensionApi $pig): void {
-    // Live Provider registration is gated on verified native-tool policy and explicit API auth.
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx): void {
+    // Interactive Agent mode is separate from the still-gated model Provider prototype.
+    $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission): AcpClient => new AcpClient(
+        new StdioTransport(getenv('AGY_BIN') ?: 'agy', ['acp', '--process-per-session', '--sandbox'], cwd: $workspace),
+        $update,
+        $permission,
+    ));
+    $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent): void {
+        $agent->close();
+    });
+    $pig->on('before_agent_start', static function ($event, ExtensionContext $ctx) use ($agent): void {
+        if ($agent->isBusy()) {
+            $agent->close();
+            $ctx->ui->notify('Antigravity turn cancelled before starting pig.');
+        }
+    });
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent): void {
         $args = trim($args);
+        if ($args === 'close') {
+            try {
+                $agent->close();
+                $ctx->ui->notify('Antigravity session closed.');
+            } catch (Throwable $error) {
+                $ctx->ui->notify('ACP close failed: ' . $error->getMessage(), 'error');
+            }
+            return;
+        }
+        foreach (['model' => 'model', 'thinking' => 'thought_level'] as $command => $category) {
+            if ($args === $command || str_starts_with($args, $command . ' ')) {
+                $value = $args === $command ? null : trim(substr($args, strlen($command) + 1));
+                try {
+                    $result = $agent->configure($category, $ctx, $value);
+                    $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
+                } catch (Throwable $error) {
+                    $ctx->ui->notify('ACP configuration failed: ' . $error->getMessage(), 'error');
+                }
+                return;
+            }
+        }
+        if ($args === 'chat' || str_starts_with($args, 'chat ')) {
+            $prompt = $args === 'chat' ? $ctx->ui->editor('Antigravity prompt') : substr($args, 5);
+            if ($prompt === null || trim($prompt) === '') {
+                return;
+            }
+            try {
+                $answer = $agent->prompt($prompt, $ctx);
+                $ctx->ui->notify($answer['text'] !== '' ? $answer['text'] : 'Antigravity returned no text.');
+                if ($answer['stopReason'] !== 'end_turn') {
+                    $ctx->ui->notify('Antigravity stopped: ' . $answer['stopReason'], 'warning');
+                }
+            } catch (Throwable $error) {
+                $ctx->ui->notify('ACP turn failed: ' . $error->getMessage(), 'error');
+            }
+            return;
+        }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy doctor [session]');
+            $ctx->ui->notify('Usage: /agy chat [prompt] | model [id] | thinking [level] | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';
@@ -46,5 +99,5 @@ return static function (ExtensionApi $pig): void {
         } finally {
             $client->close();
         }
-    }, 'Check the official Antigravity CLI ACP connection');
+    }, 'Chat with Antigravity, select model/thinking, close session, or check ACP');
 };

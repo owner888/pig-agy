@@ -10,7 +10,8 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   back to cached consumer OAuth. Subscription integration must keep the unmodified Antigravity
   harness as the agent, using supported ACP/MCP interfaces (Antigravity Terms, section 6).
 - An MCP catalog is not authorization: check the current allowed tools on every invocation.
-  Never execute a native agy tool again in pig. No automatic permission approval.
+  Never execute a native agy tool again in pig. ACP permission requests always require an operator;
+  local host grants must be explicit and scoped, or match an approved one-time ACP request exactly.
 - Local bridge connections must be session-scoped, authenticated and closed with the session.
 - No personal paths, credentials or account identities in source, tests, or logs.
 - Automated tests use synthetic subprocesses and tools, never a real account. Live diagnostics

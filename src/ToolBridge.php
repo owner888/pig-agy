@@ -36,7 +36,12 @@ final class ToolBridge
     {
         // The HTTP request runs in another fiber, not in the extension handler's ambient context.
         $session = $context->session ?? throw new RuntimeException('Tool bridge needs an explicit session');
-        return new self($session->allTools(...), $context->executeTool(...), $allow);
+        // model-only tools (notably codemode) deliberately cannot be called by an extension.
+        return new self(
+            static fn (): array => array_values(array_filter($session->allTools(), static fn (array $tool): bool => in_array($tool['exposure'], ['direct', 'codemode', 'deferred'], true))),
+            $context->executeTool(...),
+            $allow,
+        );
     }
 
     private function tools(): array
