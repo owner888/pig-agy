@@ -8,6 +8,7 @@ require_once __DIR__ . '/../src/AcpClient.php';
 require_once __DIR__ . '/../src/ToolBridge.php';
 require_once __DIR__ . '/../src/BridgeServer.php';
 require_once __DIR__ . '/../src/AcpSessionConfig.php';
+require_once __DIR__ . '/../src/AcpProjectContext.php';
 require_once __DIR__ . '/../src/ProbePermission.php';
 require_once __DIR__ . '/../src/AcpContextUsage.php';
 require_once __DIR__ . '/../src/AgyUsage.php';

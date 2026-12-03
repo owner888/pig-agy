@@ -10,6 +10,11 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   or Agent Platform access, use pig's existing Google providers.
 - Handoff from a pig conversation must be a separate, user-reviewed task summary. Never
   automatically replay pig's transcript or system prompt into Antigravity.
+- Tool cards must use pig's existing native renderer and actual arguments/results/details; never
+  rewrite a renderer or replace images/nested results with a custom approximation.
+- Append only bounded, trusted project rules through the official advertised append interface;
+  do not copy global personal rules, replace the native identity or duplicate tool catalogs.
+  Skills are discovered by name and read on demand through pig's existing read gate.
 - An ACP-owned pig session stays owned on resume or remote close. Never route its normal
   input to a different pig model; a new pig session is the way back.
 - Linked deletion runs only after pig's own deletion authorization, for full ACP UUIDs whose

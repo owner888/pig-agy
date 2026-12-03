@@ -8,6 +8,7 @@ use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\Results\InputEventResult;
 use Pig\CodingAgent\Extensions\Results\SessionBeforeCompactResult;
 use Pig\CodingAgent\Extensions\Results\SessionBeforeTreeResult;
+use Pig\CodingAgent\Interactive\ToolExecutionComponent;
 use Pig\CodingAgent\Usage\UsageView;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpAgent;
@@ -30,12 +31,16 @@ require_once __DIR__ . '/../src/AcpLiveView.php';
 require_once __DIR__ . '/../src/AcpBinding.php';
 require_once __DIR__ . '/../src/AcpDeletion.php';
 require_once __DIR__ . '/../src/AcpSessionConfig.php';
+require_once __DIR__ . '/../src/AcpProjectContext.php';
 require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
 require_once __DIR__ . '/../src/AcpHandoff.php';
 
 return static function (ExtensionApi $pig): void {
-    $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, AcpTranscriptRenderer::render(...));
+    $cardFactory = static fn (string $name, array $arguments, int $pad): ToolExecutionComponent => method_exists($pig, 'createToolExecutionComponent')
+        ? $pig->createToolExecutionComponent($name, $arguments, $pad)
+        : new ToolExecutionComponent($name, $arguments, outputPad: $pad);
+    $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, static fn ($message, $options, $theme) => AcpTranscriptRenderer::render($message, $options, $theme, $cardFactory));
     if (method_exists($pig, 'registerSessionDeletionHandler')) {
         $pig->registerSessionDeletionHandler(AcpBinding::TYPE, AcpDeletion::delete(...));
     }
@@ -46,7 +51,7 @@ return static function (ExtensionApi $pig): void {
         new StdioTransport(getenv('AGY_BIN') ?: 'agy', ['acp', '--process-per-session', '--sandbox'], cwd: $workspace),
         $update,
         $permission,
-    ));
+    ), $cardFactory);
     $router = new AcpInputRouter();
     $handoff = new AcpHandoff();
     $claimConversation = static function (ExtensionContext $ctx) use ($agent, $router): void {

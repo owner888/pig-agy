@@ -3,14 +3,26 @@
 declare(strict_types=1);
 
 use PHPUnit\Framework\TestCase;
+use Pig\Agent\Agent;
+use Pig\Agent\AgentOptions;
 use Pig\Agent\AgentToolResult;
+use Pig\Ai\ImageContent;
 use Pig\Ai\TextContent;
 use Pig\CodingAgent\CodingAgent;
+use Pig\CodingAgent\Extensions\CustomToolSet;
+use Pig\CodingAgent\Extensions\ExtensionApi;
+use Pig\CodingAgent\Extensions\ExtensionRunner;
+use Pig\CodingAgent\Extensions\LoadedExtension;
+use Pig\CodingAgent\Extensions\RegisteredTool;
+use Pig\CodingAgent\Extensions\ToolDefinition;
 use Pig\CodingAgent\Extensions\ToolRenderResultOptions;
+use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Session\CustomMessage;
 use Pig\CodingAgent\Test\GlobalThemeFixture;
 use Pig\CodingAgent\Theme\Themes;
 use Pig\CodingAgent\Tools\Shell;
+use Pig\CodingAgent\Tools\ToolLoadout;
+use Pig\Tui\Components\Text;
 use PigAgy\AcpContextUsage;
 use PigAgy\AcpLiveView;
 use PigAgy\AcpTranscript;
@@ -47,7 +59,7 @@ final class TranscriptTest extends TestCase
             $component = AcpTranscriptRenderer::render($message, new ToolRenderResultOptions(expanded: true), Themes::theme());
             self::assertNotNull($component);
             $rendered = Shell::sanitize(implode("\n", $component->render(100)));
-            foreach (['Antigravity', 'auto', 'ACP context: 1,200/200,000', 'Read sample.txt', '1 image attachment(s)', 'Visible reasoning', 'pig/read', 'Fixture payload', 'Native observation', 'Final reply', 'Stopped: cancelled'] as $text) {
+            foreach (['Antigravity', 'auto', 'ACP context: 1,200/200,000', 'Read sample.txt', '1 image attachment(s)', 'Visible reasoning', 'read sample.txt', 'Fixture payload', 'Native observation', 'Final reply', 'Stopped: cancelled'] as $text) {
                 self::assertStringContainsString($text, $rendered);
             }
         } finally {
@@ -67,17 +79,59 @@ final class TranscriptTest extends TestCase
             $view->update($record->liveSnapshot(), expanded: true, hideThinking: false);
             $before = Shell::sanitize(implode("\n", $view->render(100)));
             self::assertStringContainsString('Visible live thought', $before);
-            self::assertStringContainsString('pig/read', $before);
-            self::assertStringContainsString('in_progress', $before);
+            self::assertStringContainsString('read sample.txt', $before);
+            self::assertSame('in_progress', $record->liveSnapshot()['tools'][$id]['status']);
             $record->hostFinished($id, new AgentToolResult([new TextContent('Fixture tool output')]), 15);
             $record->update(['sessionUpdate' => 'agent_message_chunk', 'content' => ['text' => '**Live answer**']]);
             $view->update($record->liveSnapshot(), expanded: true, hideThinking: true);
             $after = Shell::sanitize(implode("\n", $view->render(100)));
             self::assertStringNotContainsString('Visible live thought', $after);
             self::assertStringContainsString('Fixture tool output', $after);
-            self::assertStringContainsString('completed', $after);
+            self::assertSame('completed', $record->liveSnapshot()['tools'][$id]['status']);
             self::assertStringContainsString('Live answer', $after);
-            self::assertSame(1, substr_count($after, 'pig/read'));
+            self::assertSame(1, substr_count($after, 'read sample.txt'));
+        } finally {
+            $this->tearDownGlobalTheme();
+        }
+    }
+
+    public function testRegisteredNativeRendererReceivesOriginalArgumentsImagesAndDetails(): void
+    {
+        $this->setUpGlobalTheme();
+        try {
+            $api = new ExtensionApi(sys_get_temp_dir(), 'fixture.php');
+            $definition = new ToolDefinition('fixture_render', 'Fixture renderer', 'Render original tool result', [
+                'type' => 'object', 'properties' => ['text' => ['type' => 'string']], 'required' => ['text'],
+            ], static function (string $id, array $args, ?Closure $onUpdate): AgentToolResult {
+                $onUpdate?->__invoke(new AgentToolResult([new TextContent('partial')], ['marker' => 'partial detail']));
+                return new AgentToolResult([new TextContent('original payload'), new ImageContent('aW1hZ2UtZml4dHVyZQ==', 'image/png')], ['marker' => 'original detail']);
+            }, renderCall: static fn (array $args) => new Text('Native call: ' . $args['text'], 0, 0),
+                renderResult: static fn (AgentToolResult $result, ToolRenderResultOptions $options) => new Text('Native result: ' . $result->details['marker'] . ' blocks=' . count($result->content) . ($options->partial ? ' partial' : ''), 0, 0));
+            $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', $api->name, $api)]);
+            $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No model request')));
+            $loadout = new ToolLoadout($agent, sys_get_temp_dir(), [], new CustomToolSet([new RegisteredTool('fixture.php', 'fixture.php', $definition)]), $runner);
+            $loadout->apply();
+            $session = new AgentSession($agent, sys_get_temp_dir(), null, null, $runner, loadout: $loadout);
+            $runner->wire($session, null);
+            $factory = static fn (string $name, array $args, int $pad) => $api->createToolExecutionComponent($name, $args, $pad);
+            $record = new AcpTranscript('fixture', null, null);
+            $id = $record->hostStart('fixture_render', ['text' => 'actual argument']);
+            $record->hostRunning($id);
+            $view = new AcpLiveView($factory);
+            $result = $session->executeTool('fixture_render', ['text' => 'actual argument'], onUpdate: static function (AgentToolResult $partial) use ($record, $id, $view): void {
+                $record->hostProgress($id, $partial);
+                $view->update($record->liveSnapshot(), expanded: true, hideThinking: false);
+                $rendered = Shell::sanitize(implode("\n", $view->render(100)));
+                self::assertStringContainsString('Native result: partial detail blocks=1 partial', $rendered);
+            });
+            $record->hostFinished($id, $result, 10);
+            $snapshot = $record->snapshot('end_turn');
+            self::assertSame(['text' => 'actual argument'], $snapshot['tools'][0]['arguments']);
+            self::assertSame('aW1hZ2UtZml4dHVyZQ==', $snapshot['tools'][0]['result']['content'][1]['data']);
+            $component = AcpTranscriptRenderer::render(new CustomMessage(AcpTranscriptRenderer::TYPE, [], true, $snapshot), new ToolRenderResultOptions(expanded: true), Themes::theme(), $factory);
+            $rendered = Shell::sanitize(implode("\n", $component->render(100)));
+            self::assertStringContainsString('Native call: actual argument', $rendered);
+            self::assertStringContainsString('Native result: original detail blocks=2', $rendered);
         } finally {
             $this->tearDownGlobalTheme();
         }
@@ -93,6 +147,6 @@ final class TranscriptTest extends TestCase
         self::assertCount(1, $tools);
         self::assertSame('denied', $tools[0]['status']);
         self::assertNull($tools[0]['durationMs']);
-        self::assertSame('ACP permission denied before host execution', $tools[0]['output']);
+        self::assertSame('ACP permission denied before host execution', $tools[0]['result']['content'][0]['text']);
     }
 }

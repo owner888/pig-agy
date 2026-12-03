@@ -27,7 +27,7 @@ final class AcpAgent
 {
     private const string DEFAULT_ACP_MODE = 'auto';
     private const array READ_TOOLS = ['read', 'find', 'grep'];
-    private const array HOST_TOOLS = [...self::READ_TOOLS, 'codemode'];
+    private const array HOST_TOOLS = [...self::READ_TOOLS, 'codemode', 'read_skill'];
     private ?AgentSession $owner = null;
     private ?ExtensionContext $active = null;
     private ?AbortController $abort = null;
@@ -56,7 +56,7 @@ final class AcpAgent
     private ?array $hostApproval = null;
 
     /** @param Closure(string, Closure, Closure): AcpClient $connect */
-    public function __construct(private readonly Closure $connect)
+    public function __construct(private readonly Closure $connect, private readonly ?Closure $cardFactory = null)
     {
     }
 
@@ -250,6 +250,7 @@ final class AcpAgent
             $ctx->signal?->throwIfAborted();
             if ($this->client === null) {
                 $binding = AcpBinding::load($ctx);
+                $rules = AcpProjectContext::rules($ctx);
                 $tools = array_column($this->catalog(), 'name');
                 $loadout = $ctx->session->loadout();
                 $root = ToolSet::operations() === null && $loadout !== null ? realpath($ctx->session->cwd()) : false;
@@ -261,6 +262,12 @@ final class AcpAgent
                 $scope = $this->grantRoot === null ? 'No local project scope available; host calls require review.' : 'Grant built-in project reads inside: ' . $this->grantRoot . ' (' . ($grantable === [] ? 'none' : implode(', ', $grantable)) . ').';
                 $nativeMode = $binding === null ? 'Default native mode: auto, which may approve routine actions.' : 'Resume the saved native mode supplied by Antigravity.';
                 $message = 'This pig session belongs to Antigravity once the ACP conversation is created; use /new for ordinary pig. Antigravity uses its own native permissions in a temporary workspace. ' . $nativeMode . ' Native actions do not pass pig hooks. ' . $scope . ' Pig permission hooks still apply; ACP permission requests remain interactive.';
+                if ($rules['files'] !== [] || $rules['references'] !== []) {
+                    $message .= ' Append project rules via official ACP: ' . implode(', ', [...$rules['files'], ...$rules['references']]) . ' (bounded project context, no pig system prompt).';
+                }
+                if (in_array('read_skill', $tools, true)) {
+                    $message .= ' Pig skills are listed by name; reading one requires approval.';
+                }
                 if (in_array('codemode', $tools, true)) {
                     $message .= ' Codemode is explicitly enabled. Each script requires approval; it may call other pig tools and is not covered by the read grant.';
                 }
@@ -273,7 +280,7 @@ final class AcpAgent
                 }
                 $this->grantedReads = $grantable;
                 $controller->signal->throwIfAborted();
-                $this->start($ctx, $binding);
+                $this->start($ctx, $binding, $rules['text']);
             }
             return $run();
         } catch (Throwable $error) {
@@ -305,7 +312,7 @@ final class AcpAgent
         }
     }
 
-    private function start(ExtensionContext $ctx, ?array $binding): void
+    private function start(ExtensionContext $ctx, ?array $binding, string $rules): void
     {
         $workspaceName = $binding['workspace'] ?? 'pig-agy-session-' . bin2hex(random_bytes(8));
         $workspace = $this->workspace = AcpBinding::workspace($workspaceName);
@@ -321,7 +328,11 @@ final class AcpAgent
         }
         $this->canClose = isset($caps['sessionCapabilities']['close']);
         $this->supportsImages = ($caps['promptCapabilities']['image'] ?? false) === true;
-        $params = ['cwd' => $workspace, 'mcpServers' => [$this->server->descriptor()]];
+        $append = AcpProjectContext::appendParams($caps, $rules);
+        if ($rules !== '' && $append === []) {
+            $ctx->ui->notify('ACP does not advertise system-context append; project rules remain available via pig read.', 'warning');
+        }
+        $params = ['cwd' => $workspace, 'mcpServers' => [$this->server->descriptor()], ...$append];
         if ($binding !== null) {
             if (!isset($caps['sessionCapabilities']['resume'])) {
                 throw new RuntimeException('ACP cannot resume the saved conversation; use /agy close to forget it');
@@ -371,8 +382,8 @@ final class AcpAgent
                 if (!$codemodeOptIn) {
                     continue;
                 }
-                // Use the prepared description (the actual callable tool declarations), not
-                // the unprepared definition with an empty catalog in allTools().
+                // Require the actual active declaration and use its schema. Keep the registered
+                // compact intro and discovery helpers, not the prepared full nested-tool list.
                 $prepared = null;
                 foreach ($ctx->session->agent->tools() as $activeTool) {
                     if ($activeTool->definition()->name === 'codemode') {
@@ -383,10 +394,16 @@ final class AcpAgent
                 if ($prepared === null) {
                     continue;
                 }
-                $tool['description'] = $prepared->description . "\nA script requires explicit approval and runs through pig's normal codemode sandbox and tool hooks.";
+                $tool['description'] .= "\nScripts require approval and run through pig's existing codemode sandbox and tool hooks.";
                 $tool['parameters'] = $prepared->parameters;
             }
             $catalog[] = $tool;
+        }
+        if (in_array('read', array_column($catalog, 'name'), true)) {
+            $skillTool = AcpProjectContext::skillTool($ctx);
+            if ($skillTool !== null) {
+                $catalog[] = $skillTool;
+            }
         }
         // The standard MCP catalog can carry the actual PHP signatures of common read tools.
         // A model need not spend a separate script discovering a signature it already has.
@@ -400,7 +417,7 @@ final class AcpAgent
                 $signatures[] = Declarations::signature(['name' => $tool['name'], 'inputSchema' => $tool['parameters']]);
             }
         }
-        $catalog[$codemodeIndex]['description'] .= "\nFor a single ordinary project read, prefer the direct read tool unless the user asks for a script. For related reads and searches, batch the work into one script when practical; use discovery helpers only for signatures not already known.";
+        $catalog[$codemodeIndex]['description'] .= "\nUse direct read for one ordinary read; batch related calls into one script. Discover other tools only when needed.";
         if ($signatures !== []) {
             $catalog[$codemodeIndex]['description'] .= "\nAvailable project read signatures:\n" . implode("\n", $signatures);
         }
@@ -435,11 +452,17 @@ final class AcpAgent
             // The original session's hooked execution path also validates arguments and permissions.
             $record->hostRunning($id);
             $this->refreshPreview();
-            $result = $ctx->session->executeTool($name, $args, $signal);
+            $onUpdate = function (AgentToolResult $partial) use ($record, $id): void {
+                $record->hostProgress($id, $partial);
+                $this->refreshPreview();
+            };
+            $result = $name === 'read_skill'
+                ? AcpProjectContext::readSkill($ctx, $args['name'], $signal, $onUpdate)
+                : $ctx->session->executeTool($name, $args, $signal, $onUpdate);
             $record->hostFinished($id, $result, (int) round((hrtime(true) - $started) / 1e6));
             return $result;
         } catch (Throwable $error) {
-            $record->hostFailed($id, $error->getMessage(), (int) round((hrtime(true) - $started) / 1e6));
+            $record->hostFailed($id, $error, (int) round((hrtime(true) - $started) / 1e6));
             throw $error;
         } finally {
             $this->hostBusy = false;
@@ -587,7 +610,7 @@ final class AcpAgent
         $expanded = $ctx->ui->getToolsExpanded();
         $hideThinking = $ctx->session?->settings()?->hideThinking() ?? false;
         if ($this->liveView === null) {
-            $view = $this->liveView = new AcpLiveView();
+            $view = $this->liveView = new AcpLiveView($this->cardFactory);
             $view->update($snapshot, $expanded, $hideThinking);
             $ctx->ui->setWidget('agy-response', function (TUI $tui, Theme $theme) use ($view): AcpLiveView {
                 $this->liveTui = $tui;

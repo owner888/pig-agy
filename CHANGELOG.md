@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.1.3] - 2026-12-03
+
+### Changed
+
+- Append only bounded trusted project rules through the official ACP append interface, and reduce the codemode description to its compact helpers plus active read signatures; do not inject pig's full system prompt or an extra agent workflow.
+
+### Added
+
+- Compact named `read_skill` MCP catalog, respecting pig skill discovery and using the existing approved read path on demand. No absolute skill paths or bodies in initial context.
+- Preserve actual host tool arguments, partial/final content blocks and renderer details; reuse pig's shared native tool-card factory for live and historical display. Remove the separate nested-status/image-count/preview formatting for actual pig tool results.
+
 ## [0.1.2] - 2026-12-02
 
 ### Changed

@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace PigAgy;
 
+use Closure;
 use Pig\Agent\AgentToolResult;
 use Pig\Ai\TextContent;
 use Pig\CodingAgent\Extensions\ToolRenderResultOptions;
 use Pig\CodingAgent\Interactive\ToolExecutionComponent;
 use Pig\CodingAgent\Session\CustomMessage;
+use Pig\CodingAgent\Session\SessionCodec;
 use Pig\CodingAgent\Theme\Theme;
 use Pig\CodingAgent\Theme\Themes;
 use Pig\CodingAgent\Tools\Shell;
@@ -22,7 +24,7 @@ final class AcpTranscriptRenderer
 {
     public const string TYPE = 'agy-transcript';
 
-    public static function render(CustomMessage $message, ToolRenderResultOptions $options, Theme $theme): ?Container
+    public static function render(CustomMessage $message, ToolRenderResultOptions $options, Theme $theme, ?Closure $cardFactory = null): ?Container
     {
         $data = $message->details;
         if (!is_array($data) || !is_string($data['prompt'] ?? null) || !is_string($data['text'] ?? null)) {
@@ -54,7 +56,7 @@ final class AcpTranscriptRenderer
             if (!is_array($tool) || !is_string($tool['name'] ?? null) || !is_string($tool['status'] ?? null)) {
                 continue;
             }
-            $card = self::card($tool, $options->outputPad);
+            $card = self::card($tool, $options->outputPad, $cardFactory);
             self::updateCard($card, $tool, $options->expanded);
             $box->addChild($card);
         }
@@ -67,31 +69,34 @@ final class AcpTranscriptRenderer
         return $box;
     }
 
-    public static function card(array $tool, int $outputPad = 1): ToolExecutionComponent
+    public static function card(array $tool, int $outputPad = 1, ?Closure $cardFactory = null): ToolExecutionComponent
     {
+        if (($tool['source'] ?? null) === 'pig' && is_array($tool['arguments'] ?? null)) {
+            // Actual pig calls use their real name, arguments and registered renderer.
+            return $cardFactory !== null
+                ? $cardFactory($tool['name'], $tool['arguments'], $outputPad)
+                : new ToolExecutionComponent($tool['name'], $tool['arguments'], outputPad: $outputPad);
+        }
+        // Native agy observations and legacy preview-only records are not actual pig calls.
+        // The existing generic component displays them without inventing a tool definition.
         $source = ($tool['source'] ?? null) === 'pig' ? 'pig' : 'agy';
-        // Prefixing the name keeps native edit/bash-specific rendering out of observed ACP
-        // actions. Rendering a record never reads a file or performs the original action.
-        $name = $source . '/' . Shell::sanitize($tool['name']);
         $args = is_string($tool['input'] ?? null) && $tool['input'] !== '' ? ['input' => Shell::sanitize($tool['input'])] : [];
-        return new ToolExecutionComponent($name, $args, outputPad: $outputPad);
+        return new ToolExecutionComponent($source . '/' . Shell::sanitize($tool['name']), $args, outputPad: $outputPad);
     }
 
     public static function updateCard(ToolExecutionComponent $card, array $tool, bool $expanded, bool $live = false): void
     {
-        $status = Shell::sanitize($tool['status']);
-        $result = 'Status: ' . $status;
-        if (is_string($tool['output'] ?? null) && $tool['output'] !== '') {
-            $result .= "\n" . Shell::sanitize($tool['output']);
-        }
-        foreach (is_array($tool['nested'] ?? null) ? $tool['nested'] : [] as $call) {
-            if (is_array($call) && is_string($call['name'] ?? null) && is_string($call['status'] ?? null)) {
-                $result .= "\n  " . Shell::sanitize($call['name'] . ': ' . $call['status']);
-            }
-        }
+        $status = $tool['status'];
         $duration = is_int($tool['durationMs'] ?? null) ? $tool['durationMs'] : null;
         $partial = $live && in_array($status, ['pending', 'in_progress'], true);
-        $card->updateResult(new AgentToolResult([new TextContent($result)]), failed: !$partial && $status !== 'completed', partial: $partial, durationMs: $duration);
+        if (is_array($tool['result']['content'] ?? null)) {
+            $result = new AgentToolResult(SessionCodec::decodeContent($tool['result']['content']), $tool['result']['details'] ?? null);
+            $card->updateResult($result, failed: !$partial && $status !== 'completed', partial: $partial, durationMs: $duration);
+        } elseif (!$partial) {
+            // No original result exists for an observed native step or an old preview.
+            $text = is_string($tool['output'] ?? null) && $tool['output'] !== '' ? $tool['output'] : 'Status: ' . $status;
+            $card->updateResult(new AgentToolResult([new TextContent(Shell::sanitize($text))]), failed: $status !== 'completed', durationMs: $duration);
+        }
         $card->setExpanded($expanded);
     }
 }

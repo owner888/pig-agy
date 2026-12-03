@@ -11,6 +11,18 @@ $thinking = 'low';
 $executionMode = 'default';
 $statePath = $argv[1] ?? null;
 $fixtureCwd = null;
+$fixtureContext = '';
+function appendedContext(array $params): string
+{
+    if (isset($params['systemPrompt'])) {
+        if (($params['systemPrompt']['mode'] ?? null) !== 'append') {
+            throw new RuntimeException('Fixture rejects system identity replacement');
+        }
+        return implode("\n", array_column($params['systemPrompt']['content'], 'text'));
+    }
+    $append = $params['_meta']['antigravity']['systemPrompt']['append'] ?? '';
+    return is_string($append) ? $append : '';
+}
 function persistFixture(?string $path, ?string $cwd, int $turns, string $model, string $thinking, string $mode): void
 {
     if ($path !== null) {
@@ -76,10 +88,7 @@ while (($line = fgets(STDIN)) !== false) {
             $thinking = 'low';
             $executionMode = 'default';
             $fixtureCwd = $msg['params']['cwd'];
-            if (isset($msg['params']['systemPrompt']) || isset($msg['params']['_meta']['antigravity']['systemPrompt'])) {
-                reply(['id' => $msg['id'], 'error' => ['code' => -32602, 'message' => 'Interactive Agent must preserve the official system prompt']]);
-                break;
-            }
+            $fixtureContext = appendedContext($msg['params']);
             $server = $msg['params']['mcpServers'][0] ?? null;
             if ($server === null) {
                 reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'configOptions' => configOptions($model, $thinking, $executionMode)]]);
@@ -106,6 +115,7 @@ while (($line = fgets(STDIN)) !== false) {
             $model = $state['model'];
             $thinking = $state['thinking'];
             $executionMode = $state['mode'];
+            $fixtureContext = appendedContext($msg['params']);
             $server = $msg['params']['mcpServers'][0];
             reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'configOptions' => configOptions($model, $thinking, $executionMode)]]);
             break;
@@ -154,6 +164,11 @@ while (($line = fgets(STDIN)) !== false) {
                 }
                 break;
             }
+            if ($prompt === 'fixture-agent-context') {
+                reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => $fixtureContext]]]]);
+                reply(['id' => $msg['id'], 'result' => ['stopReason' => 'end_turn']]);
+                break;
+            }
             if ($prompt === 'fixture-agent-image') {
                 $blocks = $msg['params']['prompt'];
                 if (count($blocks) !== 2 || ($blocks[1]['type'] ?? null) !== 'image' || ($blocks[1]['mimeType'] ?? null) !== 'image/png' || ($blocks[1]['data'] ?? null) !== 'aW1hZ2UtZml4dHVyZQ==') {
@@ -176,6 +191,7 @@ while (($line = fgets(STDIN)) !== false) {
                 $name = match (true) {
                     str_starts_with($mode, 'read-') => 'read',
                     str_starts_with($mode, 'codemode-') => 'codemode',
+                    str_starts_with($mode, 'skill') => 'read_skill',
                     default => $mode,
                 };
                 $args = match ($name) {
@@ -188,13 +204,14 @@ while (($line = fgets(STDIN)) !== false) {
                     'find' => ['pattern' => '*.txt'],
                     'grep' => ['pattern' => 'sample', 'path' => '.'],
                     'codemode' => ['code' => $mode === 'codemode-blocked' ? 'return $tools->read(["path" => "blocked.txt"]);' : 'return $tools->read(["path" => "sample.txt"]);'],
+                    'read_skill' => ['name' => $mode === 'skill-disabled' ? 'fixture-disabled' : 'fixture-skill'],
                     default => [],
                 };
                 $tools = mcp($server, 'tools/list')['body']['result']['tools'];
                 if (!in_array($name, array_column($tools, 'name'), true)) {
                     $text = 'not exposed';
-                } elseif ($mode === 'codemode-catalog') {
-                    $text = array_column($tools, 'description', 'name')['codemode'];
+                } elseif (in_array($mode, ['codemode-catalog', 'skill-catalog'], true)) {
+                    $text = array_column($tools, 'description', 'name')[$name];
                 } else {
                     if ($mode === 'read') {
                         reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'agent_thought_chunk', 'content' => ['type' => 'text', 'text' => 'Fixture reasoning']]]]);
@@ -203,7 +220,7 @@ while (($line = fgets(STDIN)) !== false) {
                     }
                     reply(['method' => 'session/update', 'params' => ['sessionId' => 'fixture-session', 'update' => ['sessionUpdate' => 'tool_call', 'toolCallId' => 'mcp-observation', 'name' => 'mcp_pig-tools_' . $name, 'title' => 'Run mcp_pig-tools_' . $name, 'status' => 'pending']]]);
                     $approved = true;
-                    if (!in_array($mode, ['read-no-acp', 'read-outside', 'read-symlink', 'read-blocked', 'codemode-no-acp', 'codemode-blocked'], true)) {
+                    if (!in_array($mode, ['read-no-acp', 'read-outside', 'read-symlink', 'read-blocked', 'codemode-no-acp', 'codemode-blocked', 'skill-no-acp'], true)) {
                         $declared = $mode === 'read-mismatch' ? ['path' => 'sample.txt'] : $args;
                         reply(['id' => 'agent-permission', 'method' => 'session/request_permission', 'params' => [
                             'sessionId' => 'fixture-session',

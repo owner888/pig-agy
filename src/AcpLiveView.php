@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PigAgy;
 
+use Closure;
 use Pig\CodingAgent\Interactive\ToolExecutionComponent;
 use Pig\CodingAgent\Theme\Themes;
 use Pig\Tui\Components\DefaultTextStyle;
@@ -22,7 +23,7 @@ final class AcpLiveView extends Container
     private array $lastTools = [];
     private ?bool $expanded = null;
 
-    public function __construct()
+    public function __construct(private readonly ?Closure $cardFactory = null)
     {
         $this->answer = new Markdown('', 1, 0, Themes::getMarkdownTheme());
         $this->thought = new Markdown('', 1, 0, Themes::getMarkdownTheme(), new DefaultTextStyle(colour: static fn (string $text): string => Themes::theme()->fg('thinkingText', $text), italic: true));
@@ -38,7 +39,7 @@ final class AcpLiveView extends Container
         }
         $cards = [];
         foreach ($snapshot['tools'] as $id => $tool) {
-            $card = $this->cards[$id] ?? AcpTranscriptRenderer::card($tool);
+            $card = $this->cards[$id] ?? AcpTranscriptRenderer::card($tool, cardFactory: $this->cardFactory);
             if (($this->lastTools[$id] ?? null) !== $tool || $this->expanded !== $expanded) {
                 AcpTranscriptRenderer::updateCard($card, $tool, $expanded, live: true);
             }

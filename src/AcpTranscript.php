@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace PigAgy;
 
+use Pig\Agent\AgentError;
 use Pig\Agent\AgentToolResult;
-use Pig\Ai\ImageContent;
-use Pig\Ai\Utils\Text;
+use Pig\Ai\TextContent;
+use Pig\CodingAgent\Session\SessionCodec;
+use Throwable;
 use Pig\CodingAgent\Tools\Shell;
 
 /** Display-only data for one official ACP prompt. No record can execute a tool. */
@@ -71,7 +73,7 @@ final class AcpTranscript
     {
         foreach (['name', 'title'] as $field) {
             $value = $update[$field] ?? null;
-            if (is_string($value) && preg_match('/\A(?:Run )?mcp_pig-tools_(read|find|grep|codemode)\z/', $value, $match) === 1) {
+            if (is_string($value) && preg_match('/\A(?:Run )?mcp_pig-tools_(read|find|grep|codemode|read_skill)\z/', $value, $match) === 1) {
                 return $match[1];
             }
         }
@@ -88,14 +90,13 @@ final class AcpTranscript
         unset($args['toolSummary']);
         $id = $this->hostStart($name, $args);
         $this->tools[$id]['status'] = 'denied';
-        $this->tools[$id]['output'] = 'ACP permission denied before host execution';
+        $this->tools[$id]['result'] = self::result(new AgentToolResult([new TextContent('ACP permission denied before host execution')]));
     }
 
     public function hostStart(string $name, array $args): string
     {
         $id = 'host:' . (++$this->nextHost);
-        $input = json_encode((object) $args, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        $this->tools[$id] = ['source' => 'pig', 'name' => $name, 'status' => 'pending', 'input' => self::preview($input), 'output' => '', 'durationMs' => null];
+        $this->tools[$id] = ['source' => 'pig', 'name' => $name, 'status' => 'pending', 'arguments' => $args, 'durationMs' => null];
         return $id;
     }
 
@@ -104,47 +105,36 @@ final class AcpTranscript
         $this->tools[$id]['status'] = 'in_progress';
     }
 
-    public function hostFinished(string $id, AgentToolResult $result, int $durationMs): void
+    private static function result(AgentToolResult $result): array
     {
-        $record = &$this->tools[$id];
-        $record['status'] = 'completed';
-        $record['durationMs'] = $durationMs;
-        $record['output'] = self::preview(Text::contentText($result->content));
-        $images = count(array_filter($result->content, static fn ($block): bool => $block instanceof ImageContent));
-        if ($images > 0) {
-            $record['output'] .= "\n{$images} image(s) returned";
-        }
-        $nested = is_array($result->details) ? ($result->details['calls'] ?? null) : null;
-        if (is_array($nested)) {
-            $record['nested'] = [];
-            foreach ($nested as $call) {
-                if (is_array($call) && is_string($call['name'] ?? null) && is_string($call['status'] ?? null)) {
-                    $record['nested'][] = ['name' => self::preview($call['name'], 120), 'status' => self::preview($call['status'], 32)];
-                }
-            }
-        }
+        // Same JSON shape as a native pig tool result. Never replace image blocks, nested
+        // codemode details or custom renderer data with a separate display format.
+        return ['content' => SessionCodec::encodeContent($result->content), 'details' => SessionCodec::plain($result->details)];
     }
 
-    public function hostFailed(string $id, string $message, int $durationMs): void
+    public function hostProgress(string $id, AgentToolResult $result): void
+    {
+        $this->tools[$id]['result'] = self::result($result);
+    }
+
+    public function hostFinished(string $id, AgentToolResult $result, int $durationMs): void
+    {
+        $this->tools[$id]['status'] = 'completed';
+        $this->tools[$id]['durationMs'] = $durationMs;
+        $this->tools[$id]['result'] = self::result($result);
+    }
+
+    public function hostFailed(string $id, Throwable $error, int $durationMs): void
     {
         $this->tools[$id]['status'] = 'failed';
-        $this->tools[$id]['output'] = self::preview($message);
         $this->tools[$id]['durationMs'] = $durationMs;
+        $this->tools[$id]['result'] = self::result(new AgentToolResult([new TextContent($error->getMessage())], $error instanceof AgentError ? $error->details : null));
     }
 
     /** Bounded live rendering data; stable tool keys allow existing TUI cards to be updated. */
     public function liveSnapshot(): array
     {
-        $tools = array_slice($this->tools, -3, preserve_keys: true);
-        foreach ($tools as &$tool) {
-            $tool['input'] = self::preview($tool['input'], 240);
-            $tool['output'] = self::preview($tool['output'], 300);
-            if (isset($tool['nested'])) {
-                $tool['nested'] = array_slice($tool['nested'], -4);
-            }
-        }
-        unset($tool);
-        return ['text' => self::preview($this->text, 1800, tail: true), 'thought' => self::preview($this->thought, 800, tail: true), 'tools' => $tools];
+        return ['text' => self::preview($this->text, 1800, tail: true), 'thought' => self::preview($this->thought, 800, tail: true), 'tools' => array_slice($this->tools, -3, preserve_keys: true)];
     }
 
     /** Live widget fallback for RPC/Web is deliberately bounded. */

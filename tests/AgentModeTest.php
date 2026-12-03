@@ -148,7 +148,7 @@ PHP);
                     self::assertSame(['agy', 'pig'], array_column($first['display']['tools'], 'source'));
                     self::assertSame(['Fixture native action', 'read'], array_column($first['display']['tools'], 'name'));
                     self::assertSame(['completed', 'completed'], array_column($first['display']['tools'], 'status'));
-                    self::assertStringContainsString('sample payload for ACP', $first['display']['tools'][1]['output']);
+                    self::assertStringContainsString('sample payload for ACP', $first['display']['tools'][1]['result']['content'][0]['text']);
                     self::assertStringNotContainsString('native raw data', json_encode($first['display'], JSON_THROW_ON_ERROR));
                     self::assertSame('Antigravity Model: Fixture Fast [fixture-fast]', $agent->configure('model', $context, 'fixture-fast')['message']);
                     self::assertFalse($agent->configure('thought_level', $context, 'high')['ok']);
@@ -241,7 +241,7 @@ PHP);
                         $description = $agent->prompt('fixture-agent-codemode-catalog', $context)['text'];
                         self::assertStringContainsString('Available project read signatures:', $description);
                         self::assertStringContainsString('$tools->read(array{', $description);
-                        self::assertStringContainsString('batch the work into one script', $description);
+                        self::assertStringContainsString('batch related calls into one script', $description);
                         // No startup read grant can preauthorize a script, even a read-only one.
                         self::assertStringContainsString('Pig tool permission denied', $agent->prompt('fixture-agent-codemode-no-acp', $context)['text']);
                         self::assertSame('Antigravity requests pig tool: codemode', $confirmations[array_key_last($confirmations)][0]);
@@ -253,7 +253,8 @@ PHP);
                         self::assertStringContainsString('sample payload for ACP', $answer['text']);
                         self::assertCount(1, $answer['display']['tools']);
                         self::assertSame('codemode', $answer['display']['tools'][0]['name']);
-                        self::assertSame([['name' => 'read', 'status' => 'ok']], $answer['display']['tools'][0]['nested']);
+                        self::assertSame(['read'], array_column($answer['display']['tools'][0]['result']['details']['calls'], 'name'));
+                        self::assertSame(['ok'], array_column($answer['display']['tools'][0]['result']['details']['calls'], 'status'));
                         self::assertCount($before + 1, $confirmations);
 
                         $approveHost = true;
