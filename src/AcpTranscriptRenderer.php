@@ -34,17 +34,25 @@ final class AcpTranscriptRenderer
         $model = is_string($data['model'] ?? null) ? ' · ' . $data['model'] : '';
         $thinking = is_string($data['thinking'] ?? null) ? ' · ' . $data['thinking'] : '';
         $mode = is_string($data['mode'] ?? null) ? ' · ' . $data['mode'] : '';
-        $box->addChild(new Text($theme->fg('accent', Shell::sanitize('Antigravity' . $model . $thinking . $mode)), $options->outputPad, 0));
+        $phase = $data['phase'] ?? null;
+        if ($phase !== 'reply') {
+            $box->addChild(new Text($theme->fg('accent', Shell::sanitize('Antigravity' . $model . $thinking . $mode)), $options->outputPad, 0));
+        }
         $usage = is_array($data['usage'] ?? null) ? AcpContextUsage::fromUpdate($data['usage']) : null;
         if ($usage !== null) {
             $box->addChild(new Text($theme->fg('dim', $usage->line()), $options->outputPad, 0));
         }
-        $box->addChild(new Text($theme->fg('dim', 'You'), $options->outputPad, 0));
-        if ($data['prompt'] !== '') {
-            $box->addChild(new Markdown(Shell::sanitize($data['prompt']), $options->outputPad, 0, Themes::getMarkdownTheme()));
+        if ($phase !== 'reply') {
+            $box->addChild(new Text($theme->fg('dim', 'You'), $options->outputPad, 0));
+            if ($data['prompt'] !== '') {
+                $box->addChild(new Markdown(Shell::sanitize($data['prompt']), $options->outputPad, 0, Themes::getMarkdownTheme()));
+            }
+            if (is_int($data['inputImages'] ?? null) && $data['inputImages'] > 0) {
+                $box->addChild(new Text($theme->fg('dim', $data['inputImages'] . ' image attachment(s)'), $options->outputPad, 0));
+            }
         }
-        if (is_int($data['inputImages'] ?? null) && $data['inputImages'] > 0) {
-            $box->addChild(new Text($theme->fg('dim', $data['inputImages'] . ' image attachment(s)'), $options->outputPad, 0));
+        if ($phase === 'prompt') {
+            return $box;
         }
         if (is_string($data['thought'] ?? null) && $data['thought'] !== '') {
             $box->addChild(new Text($theme->fg('dim', 'Antigravity reasoning'), $options->outputPad, 0));

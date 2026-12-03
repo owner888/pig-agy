@@ -65,6 +65,7 @@ PHP);
             $approveAcp = true;
             $menuValue = 'fixture-deep';
             $configMenus = [];
+            $displayEvents = [];
             $ui = $this->createStub(ExtensionUi::class);
             $ui->method('select')->willReturnCallback(static function (string $heading, array $choices) use (&$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus): ?string {
                 if (in_array($heading, ['Antigravity Model', 'Antigravity Thinking Level', 'Antigravity Mode'], true)) {
@@ -85,7 +86,7 @@ PHP);
                 return $approved ? $choices[1] : 'Reject';
             });
             $pig = getenv('PIG_DIR') ?: dirname(__DIR__, 2) . '/pig';
-            $startHost = static function () use ($root, $pig, $ui) {
+            $startHost = static function () use ($root, $pig, $ui, &$displayEvents) {
                 $settings = Settings::load($root . '/project', $root . '/home');
                 $started = Async::run(static fn () => CodingAgent::session(
                     $root . '/project',
@@ -101,12 +102,16 @@ PHP);
                     tools: ['read', 'find', 'grep', 'bash', 'codemode'],
                     extensionPaths: [$pig . '/extensions/pig-codemode/index.php', $root . '/gate.php'],
                 ));
-                $started->extensionRunner->initialize(static fn () => $started->model, ui: $ui);
+                $started->extensionRunner->wire($started->session, $ui, static function () use (&$displayEvents) {
+                    return new \Pig\CodingAgent\Rpc\RpcToolExecutionRenderer(static function (array $event) use (&$displayEvents): void {
+                        $displayEvents[] = $event;
+                    });
+                });
                 return $started;
             };
             $started = $startHost();
             $agent = $this->agent();
-            Async::run(function () use ($agent, $started, &$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus): void {
+            Async::run(function () use ($agent, $started, &$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus, &$displayEvents): void {
                 $runner = $started->extensionRunner;
                 $runner->emit(new SessionStartEvent());
                 try {
@@ -151,6 +156,15 @@ PHP);
                     self::assertSame(['completed', 'completed'], array_column($first['display']['tools'], 'status'));
                     self::assertStringContainsString('sample payload for ACP', $first['display']['tools'][1]['result']['content'][0]['text']);
                     self::assertStringNotContainsString('native raw data', json_encode($first['display'], JSON_THROW_ON_ERROR));
+                    self::assertTrue($first['display']['nativeCards']);
+                    $starts = array_values(array_filter($displayEvents, static fn (array $event): bool => $event['type'] === 'tool_execution_start'));
+                    $ends = array_values(array_filter($displayEvents, static fn (array $event): bool => $event['type'] === 'tool_execution_end'));
+                    self::assertSame(['read', 'agy/Fixture native action'], array_column($starts, 'toolName'));
+                    self::assertSame(array_column($starts, 'toolCallId'), array_column($ends, 'toolCallId'));
+                    self::assertStringContainsString('sample payload for ACP', $ends[0]['result']['content'][0]['text']);
+                    self::assertSame('Status: completed', $ends[1]['result']['content'][0]['text']);
+                    self::assertSame([], CodingAgent::toLlm($started->session->messages()));
+                    self::assertCount(3, $started->session->messages()); // prompt and exactly two display-only tool records
                     self::assertSame('Antigravity Model: Fixture Fast [fixture-fast]', $agent->configure('model', $context, 'fixture-fast')['message']);
                     self::assertFalse($agent->configure('thought_level', $context, 'high')['ok']);
                     self::assertSame('Antigravity Mode: Plan [plan]', $agent->configure('mode', $context, 'plan')['message']);

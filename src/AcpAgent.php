@@ -12,6 +12,7 @@ use Pig\Async\Async;
 use Pig\Async\Loop;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Session\AgentSession;
+use Pig\CodingAgent\Session\CustomMessage;
 use Pig\CodingAgent\Tools\Paths;
 use Pig\CodingAgent\Theme\Theme;
 use Pig\CodingAgent\Tools\ToolSet;
@@ -140,7 +141,13 @@ final class AcpAgent
             $model = $this->config('model')['currentValue'] ?? null;
             $thinking = $this->config('thought_level')['currentValue'] ?? null;
             $mode = $this->config('mode')['currentValue'] ?? null;
-            $this->transcript = new AcpTranscript($prompt, $model, $thinking, $mode, count($images));
+            // Older pig versions expose only transient cards; retain the old transcript
+            // renderer until the host supports durable display-only records.
+            $renderer = class_exists(\Pig\CodingAgent\Session\ToolExecutionRecord::class) ? $ctx->toolExecutionRenderer(persist: true) : null;
+            $this->transcript = new AcpTranscript($prompt, $model, $thinking, $mode, count($images), $renderer);
+            if ($renderer !== null) {
+                $ctx->session->sendHookMessage(new CustomMessage(AcpTranscriptRenderer::TYPE, [], details: $this->transcript->promptRecord()), false);
+            }
             if (!$this->inlineFooter) {
                 $ctx->ui->setStatus('agy', 'Antigravity working' . ($model === null ? '' : ' · ' . $model) . ($thinking === null ? '' : ' · ' . $thinking) . ($mode === null ? '' : ' · ' . $mode));
                 $ctx->ui->setStatus('agy-usage', $this->usageLine());
@@ -311,6 +318,8 @@ final class AcpAgent
             $this->cancelRequested = false;
             $this->promptAbort = null;
             $this->clearCancelTimer();
+            $this->transcript?->finishPending();
+            $renderProblems = $this->transcript?->renderProblems() ?? [];
             $this->transcript = null;
             $ctx->ui->setStatus('agy', null);
             if ($this->client === null) {
@@ -319,6 +328,9 @@ final class AcpAgent
             $ctx->ui->setWidget('agy-response', null);
             $this->liveView = null;
             $this->liveTui = null;
+            foreach ($renderProblems as $problem) {
+                $ctx->ui->notify('Tool display failed: ' . $problem, 'warning');
+            }
         }
     }
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.5] - 2026-12-03
+
+### Changed
+
+- On pig 2.0.62 or later with durable `toolExecutionRenderer(persist: true)` support, forward actual host tool start/progress/result events into the shared native TUI/Web lifecycle. Save tool records once and use display-only native Web prompt/reply projection; retain older host fallback and old transcript replay. Native ACP observations are completed as status-only cards after host identification, never executed or copied as raw payloads.
+
 ## [0.1.4] - 2026-12-03
 
 ### Changed

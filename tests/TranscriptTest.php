@@ -137,6 +137,51 @@ final class TranscriptTest extends TestCase
         }
     }
 
+    public function testUnifiedLifecycleForwardsOriginalResultsAndKeepsReplySeparate(): void
+    {
+        $events = [];
+        $renderer = $this->createStub(\Pig\CodingAgent\ToolExecutionRenderer::class);
+        foreach (['start', 'update', 'finish'] as $method) {
+            $renderer->method($method)->willReturnCallback(static function ($event) use (&$events): void { $events[] = $event; });
+        }
+        $record = new AcpTranscript('fixture question', 'fixture-model', null, renderer: $renderer);
+        // ACP may identify an MCP observation only in a later update.
+        $record->update(['sessionUpdate' => 'tool_call', 'toolCallId' => 'late', 'title' => 'Pending native step']);
+        $record->update(['sessionUpdate' => 'tool_call_update', 'toolCallId' => 'late', 'title' => 'Run mcp_pig-tools_read']);
+        $id = $record->hostStart('read', ['path' => 'sample.txt']);
+        $partial = new AgentToolResult([new TextContent('partial')], ['progress' => 0.5]);
+        $final = new AgentToolResult([new TextContent('actual result'), new ImageContent('aW1hZ2U=', 'image/png')], ['marker' => 'actual details']);
+        $record->hostProgress($id, $partial);
+        self::assertSame([], $record->liveSnapshot()['tools']);
+        $record->hostFinished($id, $final, 15);
+        $record->update(['sessionUpdate' => 'agent_message_chunk', 'content' => ['text' => 'fixture answer']]);
+        $snapshot = $record->snapshot('end_turn');
+        $record->finishPending();
+        self::assertCount(3, $events);
+        self::assertSame($partial, $events[1]->partialResult);
+        self::assertSame($final, $events[2]->result);
+        self::assertSame(15, $events[2]->durationMs);
+        self::assertTrue($snapshot['nativeCards']);
+        self::assertSame([], AcpTranscript::replyRecord($snapshot)['tools']);
+        self::assertSame('fixture answer', AcpTranscript::replyRecord($snapshot)['displayMessage']['content'][0]['text']);
+        self::assertTrue($record->promptRecord()['displayMessage']['replayOnly']);
+        self::assertSame([], CodingAgent::toLlm([new CustomMessage(AcpTranscriptRenderer::TYPE, [], details: AcpTranscript::replyRecord($snapshot))]));
+    }
+
+    public function testDisplayFailureDoesNotChangeTheActualToolResult(): void
+    {
+        $renderer = $this->createStub(\Pig\CodingAgent\ToolExecutionRenderer::class);
+        $renderer->method('finish')->willThrowException(new RuntimeException('fixture display failure'));
+        $record = new AcpTranscript('fixture', null, null, renderer: $renderer);
+        $id = $record->hostStart('read', ['path' => 'sample.txt']);
+        $record->hostFinished($id, new AgentToolResult([new TextContent('actual payload')]), 3);
+        $snapshot = $record->snapshot('end_turn');
+        self::assertSame(['fixture display failure'], $record->renderProblems());
+        self::assertArrayNotHasKey('nativeCards', $snapshot);
+        self::assertSame('actual payload', $snapshot['tools'][0]['result']['content'][0]['text']);
+        self::assertSame('completed', $snapshot['tools'][0]['status']);
+    }
+
     public function testRejectedHostPermissionIsNotReportedAsAnExecution(): void
     {
         $record = new AcpTranscript('fixture', null, null);

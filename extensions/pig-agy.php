@@ -18,6 +18,7 @@ use PigAgy\AcpClient;
 use PigAgy\AcpDeletion;
 use PigAgy\AcpHandoff;
 use PigAgy\AcpInputRouter;
+use PigAgy\AcpTranscript;
 use PigAgy\AcpTranscriptRenderer;
 use PigAgy\AgyUsage;
 
@@ -81,9 +82,12 @@ return static function (ExtensionApi $pig): void {
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $claimConversation): void {
         try {
             $answer = $agent->prompt($prompt, $ctx, $images);
-            if ($ctx->mode() === 'tui') {
-                // Empty content is excluded by pig's toLlm(). Details are display-only and
-                // persist with the session; no extra pig model or tool call is generated.
+            if ($answer['display']['nativeCards'] ?? false) {
+                // The unified renderer already drew and stored each tool once. Only the
+                // reply belongs here; the prompt was saved before the external operation.
+                $pig->sendMessage(AcpTranscriptRenderer::TYPE, [], display: true, details: AcpTranscript::replyRecord($answer['display']), triggerTurn: false);
+            } elseif ($ctx->mode() === 'tui') {
+                // Compatibility with hosts that have only the terminal transcript renderer.
                 $pig->sendMessage(AcpTranscriptRenderer::TYPE, [], display: true, details: $answer['display'], triggerTurn: false);
             } else {
                 // RPC/Web currently renders custom-message content, not PHP renderers.
