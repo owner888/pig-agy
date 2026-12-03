@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+## [0.1.11] - 2026-12-03
+
+### Added
+
+- Stop works in the Web page during an ACP turn: it cancels the Agent (the same as Escape in the terminal) and the button follows the Agent's own busy state, not pig's streaming flag.
+
+### Changed
+
+- The active model is reported as the combined `model-effort` row the CLI catalogue carries, so a host marks the row actually in use.
+
 ## [0.1.10] - 2026-12-03
+
+### Changed
+
+- `/model` in an owned conversation lists the Agent's own models in one picker, as it did before ownership, instead of opening the ACP configuration dialog (with the pig that offers it; `/agy model` remains the picker over the session's `configOptions`). The current row is marked with the combined name the CLI reports (`model-effort`).
 
 ### Fixed
 
@@ -35,6 +49,10 @@
 - Select the agy route before ACP initialization or model configuration can suspend, and block native pig turns while selected instead of closing a busy ACP connection to start one. Persist and claim ownership immediately after a returned conversation ID, so a later configuration failure cannot route input back to pig. Dispose a disconnected transport before the next explicit operation without retrying the failed request.
 
 ## Unreleased
+
+### Added
+
+- Stop works in the Web page during an ACP turn: it cancels the Agent (the same as Escape in the terminal) and the button follows the Agent's own busy state, not pig's streaming flag.
 
 ### Changed
 

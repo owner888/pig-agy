@@ -82,8 +82,12 @@ return static function (ExtensionApi $pig): void {
                 $result = $agent->configure('model', $ctx, $model);
                 $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
             },
-            static fn (ExtensionContext $ctx): ?array => $router->isActive() ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine(), 'model' => $agent->currentModelId()] : null,
+            static fn (ExtensionContext $ctx): ?array => $router->isActive()
+                ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine(), 'model' => $agent->currentModelRow(), 'busy' => $agent->isBusy()]
+                : null,
             $models->models(...),
+            // The host's Stop (a Web page has no escape key) reaches the Agent, not the pig session.
+            static fn (ExtensionContext $ctx): bool => $agent->cancel(),
         ));
     }
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $router): void {

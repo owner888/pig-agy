@@ -112,6 +112,20 @@ final class AcpAgent
         return is_string($model) ? $model : null;
     }
 
+    /** The id a catalogue row carries: the CLI names model and effort together. */
+    public function currentModelRow(): ?string
+    {
+        $model = $this->currentModelId();
+
+        if ($model === null) {
+            return null;
+        }
+
+        $level = $this->config('thought_level')['currentValue'] ?? null;
+
+        return is_string($level) && $level !== '' ? $model . '-' . $level : $model;
+    }
+
     /** Stop host tools immediately, then give the official ACP turn a bounded cancellation grace. */
     public function cancel(string $reason = 'Antigravity cancelled'): bool
     {
@@ -154,16 +168,7 @@ final class AcpAgent
         if ($prompt === '' && $images === []) {
             throw new RuntimeException('Empty Antigravity prompt');
         }
-        // pig names a session after its first prompt with a model call, and an ACP turn never
-        // reaches that path. The person's own words name it instead.
-        if ($ctx->session !== null && $ctx->session->getSessionName() === null) {
-            $name = trim((string) preg_replace('/\s+/u', ' ', $prompt));
-
-            if ($name !== '') {
-                $ctx->session->setSessionName(mb_substr($name, 0, 40, 'UTF-8'));
-            }
-        }
-        return $this->withSession($ctx, function () use ($prompt, $ctx, $images): array {
+        $answer = $this->withSession($ctx, function () use ($prompt, $ctx, $images): array {
             if ($images !== [] && !$this->supportsImages) {
                 throw new RuntimeException('This ACP server does not advertise image prompts');
             }
@@ -223,6 +228,18 @@ final class AcpAgent
             }
             return ['text' => $this->transcript->text(), 'stopReason' => $reason, 'display' => $this->transcript->snapshot($reason, $this->usage)];
         });
+
+        // pig names a session after its first prompt with a model call, and an ACP turn never
+        // reaches that path. The person's own words name it once a turn has actually run.
+        if ($ctx->session !== null && $ctx->session->getSessionName() === null) {
+            $name = trim((string) preg_replace('/\s+/u', ' ', $prompt));
+
+            if ($name !== '') {
+                $ctx->session->setSessionName(mb_substr($name, 0, 40, 'UTF-8'));
+            }
+        }
+
+        return $answer;
     }
 
     /** @return array{ok:bool,message:string} No model prompt is sent when selecting a config option. */

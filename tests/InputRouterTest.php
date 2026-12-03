@@ -108,6 +108,7 @@ final class InputRouterTest extends TestCase
             self::assertNull($status['agy-route']); // current pig uses the existing model footer
             self::assertSame('agy', $api->externalAgents()['agy']->label);
             self::assertSame('agy', ($api->externalAgents()['agy']->state)($resumed)['label']);
+            self::assertNotNull($api->externalAgents()['agy']->cancel);
             self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('background', source: 'extension'), $resumed)->action);
             self::assertTrue(($api->handlers('session_before_compact')[0])(null, $resumed)->cancel);
             self::assertTrue(($api->handlers('session_before_tree')[0])((object) ['preparation' => (object) ['userWantsSummary' => true]], $resumed)->cancel);

@@ -53,7 +53,7 @@ pig 保存会话时，pig-agy 在本地自定义条目中仅记录官方 ACP 会
 
 agy 通过 `--sandbox` 在临时工作区运行，仍使用自身原生权限（包括既有授权）。agy 原生操作**不经过 pig 权限 Hook**，临时工作区不保证原生操作不能访问其他已获授权的路径。首次会话确认会明确说明这一区别。拒绝无交互界面、不受信任或隐私模式的 pig 会话。操作者未切换模型时使用 CLI 当前的模型选择。
 
-Antigravity 会话中的 `/agy model` 及 `/agy thinking` 使用官方 ACP 会话的 `configOptions` 打开选择菜单，也可以指定服务端声明的准确 ID，例如 `/agy model <id>` 或 `/agy thinking <level>`。选择只修改所请求的 ACP 会话配置，不发送模型提示词；切换模型后使用服务端返回的新思考等级选项，不可用值会在本地拒绝。保留现有 ACP 会话历史。如果会话尚未创建，首次选择将打开与 chat 相同的已获授权会话。
+Antigravity 会话中的 `/model` 仍列出同一批 `agy/<ID>`，选中即切换到对应模型与思考等级；`/agy model` 及 `/agy thinking` 使用官方 ACP 会话的 `configOptions` 打开同一选择，也可以指定服务端声明的准确 ID，例如 `/agy model <id>` 或 `/agy thinking <level>`。选择只修改所请求的 ACP 会话配置，不发送模型提示词；切换模型后使用服务端返回的新思考等级选项，不可用值会在本地拒绝。保留现有 ACP 会话历史。如果会话尚未创建，首次选择将打开与 chat 相同的已获授权会话。
 
 新 ACP Agent 会话默认请求官方 `auto` 执行模式，保留 `--sandbox`。`/agy mode` 可选择服务端实际提供的模式，也可直接指定已声明的 ID，例如 `/agy mode default`、`/agy mode plan` 或 `/agy mode auto`。选择在当前会话内生效，并显示在回复标题中。如果服务端未提供 auto，扩展会提示保留服务端模式。Auto 是 agy 自身的常规操作权限策略，不是无条件批准；必需的 ACP 确认与 pig 工具、脚本审核规则保持不变。已通过真实 CLI 1.5.22 的空会话配置请求验证。随后实际以 `auto` 调用 codemode 时，即使配置了官方 MCP 允许规则，`agy_tool_safety` 仍对自定义工具发出 ACP 确认；auto 不会消除此确认。
 
@@ -112,7 +112,7 @@ ACP 返回 `usage_update` 时，pig-agy 在支持外部 Agent 的原有底栏上
 pig install git:github.com/owner888/pig-agy
 ```
 
-安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.10`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
+安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.11`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
 
 使用 `pig -r` 恢复 Antigravity 专属会话后直接正常输入即可，自动恢复输入模式，并在首条提示时重新连接其官方 ACP 会话。之前仅使用普通 pig 模型、没有 ACP 绑定的长对话不会自动重放给 Antigravity，请使用下面的人工审核任务交接功能。
 
