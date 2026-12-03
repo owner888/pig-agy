@@ -64,7 +64,7 @@ return static function (ExtensionApi $pig): void {
     };
     if ($inlineFooter) {
         $pig->registerExternalAgent(new ExternalAgentChoice(
-            'agy', 'Antigravity', 'Official ACP Agent · subscription',
+            'agy', 'agy', 'Official ACP Agent · subscription',
             static function (ExtensionContext $ctx, ?string $model) use ($agent, $handoff, $claimConversation): void {
                 if ($handoff->isBusy()) {
                     throw new RuntimeException('Handoff is in progress. Wait or use /agy cancel.');

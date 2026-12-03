@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.6] - 2026-12-03
+
+### Changed
+
+- Label the official ACP Agent `agy` in `/model` and the unconfigured footer, distinct from the `antigravity` model Provider.
+
 ## [0.1.5] - 2026-12-03
 
 ### Changed

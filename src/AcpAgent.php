@@ -81,7 +81,7 @@ final class AcpAgent
         $model = $this->config('model')['currentValue'] ?? null;
         $thinking = $this->config('thought_level')['currentValue'] ?? null;
         $mode = $this->config('mode')['currentValue'] ?? null;
-        return $model === null ? 'Antigravity (ACP)' : '(agy) ' . $model . ($thinking === null ? '' : ' • ' . $thinking) . ($mode === null ? '' : ' · ' . $mode);
+        return $model === null ? 'agy (ACP)' : '(agy) ' . $model . ($thinking === null ? '' : ' • ' . $thinking) . ($mode === null ? '' : ' · ' . $mode);
     }
 
     /** Stop host tools immediately, then give the official ACP turn a bounded cancellation grace. */
