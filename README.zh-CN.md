@@ -24,11 +24,10 @@
 加载扩展后，在受信任的交互式 pig 项目中运行：
 
 ```text
-/agy model
+/model agy
 /agy thinking
 /agy mode
 /agy usage
-/agy on
 使用 pig 的 read 工具读取 README.md 并总结。
 继续介绍其中的功能。
 /agy cancel
@@ -36,7 +35,7 @@
 /new
 ```
 
-`/agy on` 将普通交互输入切换至 Antigravity；建立官方 ACP 会话后，该 pig 会话归 Antigravity 专属，底部状态明确显示当前路由。`/agy off` 仅在尚未建立专属会话前可用；`/agy close` 关闭并忘记远程会话，但保留专属归属（下次输入新建 ACP 会话）。需要普通 pig 会话时使用 `/new`。普通 pig 会话不受影响。内置及扩展斜杠命令保持正常处理；专属会话中到达输入 Hook 的其他斜杠/文件提示及后台输入会被阻止。不将普通 pig 排队消息发给 ACP，ACP 请求失败也不会回退到 pig 模型。`/agy chat <prompt>` 仍可单次发送，不带提示词则打开编辑器。仅在服务端声明支持图片输入时原样转发用户附件，展示记录保存图片数量，不重复保存 base64。每次请求只将用户原始消息发送给同一个官方 ACP 会话，不重放 pig 系统提示词或历史，不调用 pig 模型。扩展在 TUI 中复用原生 Markdown 和工具卡片组件实时展示有限长度的回复、思考及工具状态（RPC/Web 使用文本及状态回退）。在 TUI 中，完成的轮次会保存为仅用于展示的自定义消息，包含用户提示词、模型及思考等级、Markdown 回答和 pig 风格工具卡片；模型内容为空，不进入其他 pig 模型上下文。官方 CLI 保留自己的 ACP 历史。原生 ACP 工具事件只用于展示，pig MCP 工具卡片来自实际宿主执行，不重放事件执行工具。实际 pig 宿主调用通过 pig 现有会话编解码保留真实参数、内容块（包括图片）、中间结果及 Renderer 细节。在 pig 2.0.59 或更新版本（支持 `createToolExecutionComponent`）中，实时和历史卡片均使用与普通 pig 相同的原生工具定义及注册 Renderer 链，包括 codemode 与扩展专用渲染器。旧版 pig-agy 写入 JSONL 的展示记录仅保存预览，因此继续使用现有通用卡片；同一个旧会话中的新调用会保留完整结果。普通 pig 自身的历史工具消息不受影响。观察到的原生 agy 操作仍使用通用状态卡片，不重复保存其原始参数或结果。RPC/Web 暂时使用文本及状态通知，因为其不渲染 PHP 自定义消息组件。关闭、切换或重新加载 pig 会话时，会关闭子进程及工具桥，不清除已保存的绑定。专属会话还通过现有 Hooks 阻止普通 pig 模型轮次、pig 模型压缩及分支摘要请求；其他扩展独立发起的单次模型请求不属于输入路由。
+在 pig 2.0.60 或更新版本（支持 `registerExternalAgent`）中，通过 `/model` 选择 **Antigravity**（或输入 `/model agy`、`/model agy/<官方模型ID>`）。原有底栏模型行直接显示真实 ACP 模型、思考等级和执行模式，不额外占用路由状态行。`/agy on` 仅作为旧版 pig 的兼容入口。建立官方 ACP 会话后，该 pig 会话归 Antigravity 专属。`/agy off` 仅在尚未建立专属会话前可用；`/agy close` 关闭并忘记远程会话，但保留专属归属（下次输入新建 ACP 会话）。需要普通 pig 会话时使用 `/new`。普通 pig 会话不受影响。内置及扩展斜杠命令保持正常处理；专属会话中到达输入 Hook 的其他斜杠/文件提示及后台输入会被阻止。不将普通 pig 排队消息发给 ACP，ACP 请求失败也不会回退到 pig 模型。`/agy chat <prompt>` 仍可单次发送，不带提示词则打开编辑器。仅在服务端声明支持图片输入时原样转发用户附件，展示记录保存图片数量，不重复保存 base64。每次请求只将用户原始消息发送给同一个官方 ACP 会话，不重放 pig 系统提示词或历史，不调用 pig 模型。扩展在 TUI 中复用原生 Markdown 和工具卡片组件实时展示有限长度的回复、思考及工具状态（RPC/Web 使用文本及状态回退）。在 TUI 中，完成的轮次会保存为仅用于展示的自定义消息，包含用户提示词、模型及思考等级、Markdown 回答和 pig 风格工具卡片；模型内容为空，不进入其他 pig 模型上下文。官方 CLI 保留自己的 ACP 历史。原生 ACP 工具事件只用于展示，pig MCP 工具卡片来自实际宿主执行，不重放事件执行工具。实际 pig 宿主调用通过 pig 现有会话编解码保留真实参数、内容块（包括图片）、中间结果及 Renderer 细节。在 pig 2.0.59 或更新版本（支持 `createToolExecutionComponent`）中，实时和历史卡片均使用与普通 pig 相同的原生工具定义及注册 Renderer 链，包括 codemode 与扩展专用渲染器。旧版 pig-agy 写入 JSONL 的展示记录仅保存预览，因此继续使用现有通用卡片；同一个旧会话中的新调用会保留完整结果。普通 pig 自身的历史工具消息不受影响。观察到的原生 agy 操作仍使用通用状态卡片，不重复保存其原始参数或结果。RPC/Web 暂时使用文本及状态通知，因为其不渲染 PHP 自定义消息组件。关闭、切换或重新加载 pig 会话时，会关闭子进程及工具桥，不清除已保存的绑定。专属会话还通过现有 Hooks 阻止普通 pig 模型轮次、pig 模型压缩及分支摘要请求；其他扩展独立发起的单次模型请求不属于输入路由。
 
 TUI 中运行 ACP 提示时，按 pig 正常的中断键（默认 Esc）即可取消，也可以在交互界面执行 `/agy cancel`。立即停止宿主工具，并向官方 ACP 发送 `session/cancel` 通知。服务端确认取消后，保留部分回复、工具状态及已有会话；五秒内未确认则关闭连接，已保存的绑定仍可用于之后明确恢复。权限对话框仍能收到 Esc 并关闭，不自动重试请求。
 
@@ -54,7 +53,7 @@ pig 保存会话时，pig-agy 在本地自定义条目中仅记录官方 ACP 会
 
 agy 通过 `--sandbox` 在临时工作区运行，仍使用自身原生权限（包括既有授权）。agy 原生操作**不经过 pig 权限 Hook**，临时工作区不保证原生操作不能访问其他已获授权的路径。首次会话确认会明确说明这一区别。拒绝无交互界面、不受信任或隐私模式的 pig 会话。操作者未切换模型时使用 CLI 当前的模型选择。
 
-`/agy model` 和 `/agy thinking` 使用官方 ACP 会话的 `configOptions` 打开选择菜单，也可以指定服务端声明的准确 ID，例如 `/agy model <id>` 或 `/agy thinking <level>`。选择只修改所请求的 ACP 会话配置，不发送模型提示词；切换模型后使用服务端返回的新思考等级选项，不可用值会在本地拒绝。保留现有 ACP 会话历史。如果会话尚未创建，首次选择将打开与 chat 相同的已获授权会话。
+Antigravity 会话中的 `/model`（或 `/agy model`）及 `/agy thinking` 使用官方 ACP 会话的 `configOptions` 打开选择菜单，也可以指定服务端声明的准确 ID，例如 `/agy model <id>` 或 `/agy thinking <level>`。选择只修改所请求的 ACP 会话配置，不发送模型提示词；切换模型后使用服务端返回的新思考等级选项，不可用值会在本地拒绝。保留现有 ACP 会话历史。如果会话尚未创建，首次选择将打开与 chat 相同的已获授权会话。
 
 新 ACP Agent 会话默认请求官方 `auto` 执行模式，保留 `--sandbox`。`/agy mode` 可选择服务端实际提供的模式，也可直接指定已声明的 ID，例如 `/agy mode default`、`/agy mode plan` 或 `/agy mode auto`。选择在当前会话内生效，并显示在回复标题中。如果服务端未提供 auto，扩展会提示保留服务端模式。Auto 是 agy 自身的常规操作权限策略，不是无条件批准；必需的 ACP 确认与 pig 工具、脚本审核规则保持不变。已通过真实 CLI 1.5.22 的空会话配置请求验证。随后实际以 `auto` 调用 codemode 时，即使配置了官方 MCP 允许规则，`agy_tool_safety` 仍对自定义工具发出 ACP 确认；auto 不会消除此确认。
 
@@ -91,7 +90,7 @@ pig 默认注册的 codemode 未激活且为 `model-only`。需要通过 ACP 调
 
 `/agy usage` 按需调用官方 `agy usage --json` 子命令，同一额度来源以 **Antigravity CLI** 名称出现在 pig 的 `/usage` 与 Web Usage 面板。每周和五小时剩余额度及重置时间均直接取自 CLI 的实际额度分组，未知重置时间保持未知。不调用内部额度 API，不进行后台轮询。
 
-ACP 返回 `usage_update` 时，pig-agy 在独立状态栏显示最近一次报告的上下文使用量（`used / size`），并在完成的 TUI 记录中保留该值；只有 ACP 明确报告金额和币种时才显示累计成本。这不是 pig 自身的 Token 账本或单轮计费，不混入其统计；没有报告值时不进行估算。`/agy usage` 也会显示已有的 ACP 上下文报告。关闭 ACP 连接或切换 pig 会话会清除独立指示器。
+ACP 返回 `usage_update` 时，pig-agy 在支持外部 Agent 的原有底栏上下文/模型行显示最近一次报告的上下文使用量（`used / size`，旧版使用状态栏回退），并在完成的 TUI 记录中保留该值；只有 ACP 明确报告金额和币种时才显示累计成本。这不是 pig 自身的 Token 账本或单轮计费，不混入其统计；没有报告值时不进行估算。`/agy usage` 也会显示已有的 ACP 上下文报告。关闭 ACP 连接或切换 pig 会话会清除独立指示器。
 
 ## 安装
 
@@ -101,7 +100,7 @@ ACP 返回 `usage_update` 时，pig-agy 在独立状态栏显示最近一次报�
 pig install git:github.com/owner888/pig-agy
 ```
 
-安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.3`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
+安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.4`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
 
 使用 `pig -r` 恢复 Antigravity 专属会话后直接正常输入即可，自动恢复输入模式，并在首条提示时重新连接其官方 ACP 会话。之前仅使用普通 pig 模型、没有 ACP 绑定的长对话不会自动重放给 Antigravity，请使用下面的人工审核任务交接功能。
 

@@ -56,7 +56,7 @@ final class AcpAgent
     private ?array $hostApproval = null;
 
     /** @param Closure(string, Closure, Closure): AcpClient $connect */
-    public function __construct(private readonly Closure $connect, private readonly ?Closure $cardFactory = null)
+    public function __construct(private readonly Closure $connect, private readonly ?Closure $cardFactory = null, private readonly bool $inlineFooter = false)
     {
     }
 
@@ -73,6 +73,14 @@ final class AcpAgent
     public function usageLine(): ?string
     {
         return $this->usage?->line();
+    }
+
+    public function modelLabel(): string
+    {
+        $model = $this->config('model')['currentValue'] ?? null;
+        $thinking = $this->config('thought_level')['currentValue'] ?? null;
+        $mode = $this->config('mode')['currentValue'] ?? null;
+        return $model === null ? 'Antigravity (ACP)' : '(agy) ' . $model . ($thinking === null ? '' : ' • ' . $thinking) . ($mode === null ? '' : ' · ' . $mode);
     }
 
     /** Stop host tools immediately, then give the official ACP turn a bounded cancellation grace. */
@@ -133,8 +141,10 @@ final class AcpAgent
             $thinking = $this->config('thought_level')['currentValue'] ?? null;
             $mode = $this->config('mode')['currentValue'] ?? null;
             $this->transcript = new AcpTranscript($prompt, $model, $thinking, $mode, count($images));
-            $ctx->ui->setStatus('agy', 'Antigravity working' . ($model === null ? '' : ' · ' . $model) . ($thinking === null ? '' : ' · ' . $thinking) . ($mode === null ? '' : ' · ' . $mode));
-            $ctx->ui->setStatus('agy-usage', $this->usageLine());
+            if (!$this->inlineFooter) {
+                $ctx->ui->setStatus('agy', 'Antigravity working' . ($model === null ? '' : ' · ' . $model) . ($thinking === null ? '' : ' · ' . $thinking) . ($mode === null ? '' : ' · ' . $mode));
+                $ctx->ui->setStatus('agy-usage', $this->usageLine());
+            }
             $this->abort->signal->throwIfAborted();
             $promptAbort = $this->promptAbort = new AbortController();
             $off = null;
@@ -588,7 +598,11 @@ final class AcpAgent
         if (($update['sessionUpdate'] ?? null) === 'usage_update') {
             // This is the server's reported session state, not estimated pig model usage.
             $this->usage = AcpContextUsage::fromUpdate($update);
-            $this->active?->ui->setStatus('agy-usage', $this->usageLine());
+            if ($this->inlineFooter) {
+                $this->refreshPreview();
+            } else {
+                $this->active?->ui->setStatus('agy-usage', $this->usageLine());
+            }
             return;
         }
         if ($this->prompting && $this->transcript?->update($update)) {

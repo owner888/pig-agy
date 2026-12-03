@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.4] - 2026-12-03
+
+### Changed
+
+- Select Antigravity through pig's `/model` external Agent action. In owned sessions `/model` delegates to the official ACP model picker, and the existing footer displays actual ACP model/effort/context without an extra routing or usage status line. `/agy on` remains a compatibility entry; no fake model Provider.
+
 ## [0.1.3] - 2026-12-03
 
 ### Changed

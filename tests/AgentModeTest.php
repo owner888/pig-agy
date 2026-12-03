@@ -141,6 +141,7 @@ PHP);
                     self::assertSame('fixture-deep', $first['display']['model']);
                     self::assertSame('high', $first['display']['thinking']);
                     self::assertSame('auto', $first['display']['mode']);
+                    self::assertSame('(agy) fixture-deep • high · auto', $agent->modelLabel());
                     self::assertSame(['used' => 1200, 'size' => 200000], $first['display']['usage']);
                     self::assertSame('ACP context: 1,200/200,000 (0.6%)', $agent->usageLine());
                     self::assertSame('Fixture reasoning', $first['display']['thought']);

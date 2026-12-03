@@ -77,7 +77,8 @@ final class InputRouterTest extends TestCase
             $api = new ExtensionApi($root, 'pig-agy.php');
             $factory($api);
             ($api->handlers('session_start')[0])(new SessionStartEvent('resume'), $resumed);
-            self::assertSame('Input → Antigravity (session)', $status['agy-route']);
+            self::assertNull($status['agy-route']); // current pig uses the existing model footer
+            self::assertSame('Antigravity (ACP)', ($api->externalAgents()['agy']->state)($resumed)['label']);
             self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('background', source: 'extension'), $resumed)->action);
             self::assertTrue(($api->handlers('session_before_compact')[0])(null, $resumed)->cancel);
             self::assertTrue(($api->handlers('session_before_tree')[0])((object) ['preparation' => (object) ['userWantsSummary' => true]], $resumed)->cancel);

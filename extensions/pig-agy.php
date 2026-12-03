@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Pig\CodingAgent\Extensions\Events\InputEvent;
 use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
+use Pig\CodingAgent\Extensions\ExternalAgentChoice;
 use Pig\CodingAgent\Extensions\Results\InputEventResult;
 use Pig\CodingAgent\Extensions\Results\SessionBeforeCompactResult;
 use Pig\CodingAgent\Extensions\Results\SessionBeforeTreeResult;
@@ -47,18 +48,36 @@ return static function (ExtensionApi $pig): void {
     // Official CLI quota, queried only from /usage or /agy usage, not a periodic footer poll.
     $pig->registerUsage('agy-cli', ['en' => 'Antigravity CLI', 'zh-CN' => 'Antigravity CLI'], AgyUsage::fetch(...), status: false);
     // The official Antigravity harness owns the Agent and its conversation.
+    $inlineFooter = method_exists($pig, 'registerExternalAgent');
     $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission): AcpClient => new AcpClient(
         new StdioTransport(getenv('AGY_BIN') ?: 'agy', ['acp', '--process-per-session', '--sandbox'], cwd: $workspace),
         $update,
         $permission,
-    ), $cardFactory);
-    $router = new AcpInputRouter();
+    ), $cardFactory, inlineFooter: $inlineFooter);
+    $router = new AcpInputRouter(showStatus: !$inlineFooter);
     $handoff = new AcpHandoff();
     $claimConversation = static function (ExtensionContext $ctx) use ($agent, $router): void {
         if ($agent->hasConversation() || AcpBinding::isOwned($ctx)) {
             $router->claim($ctx);
         }
     };
+    if ($inlineFooter) {
+        $pig->registerExternalAgent(new ExternalAgentChoice(
+            'agy', 'Antigravity', 'Official ACP Agent · subscription',
+            static function (ExtensionContext $ctx, ?string $model) use ($agent, $handoff, $claimConversation): void {
+                if ($handoff->isBusy()) {
+                    throw new RuntimeException('Handoff is in progress. Wait or use /agy cancel.');
+                }
+                try {
+                    $result = $agent->configure('model', $ctx, $model);
+                    $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
+                } finally {
+                    $claimConversation($ctx);
+                }
+            },
+            static fn (ExtensionContext $ctx): ?array => $router->isActive() ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine()] : null,
+        ));
+    }
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $claimConversation): void {
         try {
             $answer = $agent->prompt($prompt, $ctx, $images);
@@ -125,7 +144,7 @@ return static function (ExtensionApi $pig): void {
         }
         return null;
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $claimConversation): void {
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $claimConversation, $inlineFooter): void {
         $args = trim($args);
         if ($handoff->isBusy() && !in_array($args, ['cancel', 'off', 'close'], true)) {
             $ctx->ui->notify('Handoff is in progress. Wait or use /agy cancel.', 'warning');
@@ -134,7 +153,9 @@ return static function (ExtensionApi $pig): void {
         if ($args === 'on') {
             try {
                 $router->enable($ctx);
-                $ctx->ui->setStatus('agy-usage', $agent->usageLine());
+                if (!$inlineFooter) {
+                    $ctx->ui->setStatus('agy-usage', $agent->usageLine());
+                }
                 $ctx->ui->notify($router->isOwned() ? 'Antigravity session input enabled. Use /new for a normal pig session.' : 'Antigravity input enabled. Type normally. Creating an ACP conversation assigns this session to Antigravity.');
             } catch (Throwable $error) {
                 $ctx->ui->notify($error->getMessage(), 'error');

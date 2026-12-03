@@ -18,6 +18,15 @@ final class AcpInputRouter
     private bool $owned = false;
     private ?string $sessionId = null;
 
+    public function __construct(private readonly bool $showStatus = true)
+    {
+    }
+
+    public function isActive(): bool
+    {
+        return $this->enabled || $this->owned;
+    }
+
     public function isOwned(): bool
     {
         return $this->owned;
@@ -41,7 +50,9 @@ final class AcpInputRouter
         // Ownership survives even a non-interactive/untrusted reopen, but such a host may
         // not run ACP. Its input is refused instead of falling back to a pig model.
         $this->enabled = $ctx->hasUi && $ctx->session !== null && $ctx->isProjectTrusted() && !$ctx->isIncognito();
-        $ctx->ui->setStatus('agy-route', $this->enabled ? 'Input → Antigravity (session)' : 'Antigravity session');
+        if ($this->showStatus) {
+            $ctx->ui->setStatus('agy-route', $this->enabled ? 'Input → Antigravity (session)' : 'Antigravity session');
+        }
     }
 
     public function enable(ExtensionContext $ctx): void
@@ -51,7 +62,9 @@ final class AcpInputRouter
             throw new RuntimeException('Antigravity input requires an idle, trusted interactive pig session (not incognito)');
         }
         $this->enabled = true;
-        $ctx->ui->setStatus('agy-route', $this->owned ? 'Input → Antigravity (session)' : 'Input → Antigravity');
+        if ($this->showStatus) {
+            $ctx->ui->setStatus('agy-route', $this->owned ? 'Input → Antigravity (session)' : 'Input → Antigravity');
+        }
     }
 
     public function disable(ExtensionContext $ctx): void
