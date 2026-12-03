@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PigAgy;
 
+use Closure;
 use Pig\CodingAgent\Extensions\ExternalAgentModel;
 use Pig\Tui\Process;
 
@@ -19,11 +20,25 @@ final class AcpModels
     /** @var list<array{id: string, label: string}>|null */
     private ?array $cached = null;
 
+    /** @param Closure(): string|null $run the CLI's stdout, for a test without the real command */
+    public function __construct(private readonly ?Closure $run = null)
+    {
+    }
+
     private bool $warming = false;
 
-    /** @return list<ExternalAgentModel> */
+    /**
+     * The catalogue, fetched once. `warm()` awaits the CLI, which yields inside a fiber — a
+     * picker opens and an RPC answer waits, and neither freezes the loop.
+     *
+     * @return list<ExternalAgentModel>
+     */
     public function models(): array
     {
+        if ($this->cached === null) {
+            $this->warm();
+        }
+
         $out = [];
 
         foreach ($this->cached ?? [] as $model) {
@@ -43,13 +58,23 @@ final class AcpModels
         $this->warming = true;
 
         try {
-            [$exit, $stdout, , $truncated] = Process::runAsync([getenv('AGY_BIN') ?: 'agy', 'models'], 20.0, maxBuffer: 1024 * 1024);
-            $this->cached = $exit === 0 && !$truncated ? self::parse($stdout) : [];
+            $this->cached = self::parse($this->fetch());
         } catch (\Throwable) {
             $this->cached = [];
         } finally {
             $this->warming = false;
         }
+    }
+
+    private function fetch(): string
+    {
+        if ($this->run !== null) {
+            return ($this->run)();
+        }
+
+        [$exit, $stdout, , $truncated] = Process::runAsync([getenv('AGY_BIN') ?: 'agy', 'models'], 20.0, maxBuffer: 1024 * 1024);
+
+        return $exit === 0 && !$truncated ? $stdout : '';
     }
 
     /** @return list<array{id: string, label: string}> */

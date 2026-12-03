@@ -23,8 +23,18 @@ final class ModelsTest extends TestCase
         ], AcpModels::parse($stdout));
     }
 
-    public function testAPickerBeforeTheListArrivesHasNoModelsRatherThanInventingOne(): void
+    public function testTheListIsFetchedOnceAndAFailedFetchAnswersNothing(): void
     {
-        self::assertSame([], (new AcpModels())->models());
+        $calls = 0;
+        $models = new AcpModels(static function () use (&$calls): string {
+            $calls++;
+            return "fixture-model\tFixture Model\n";
+        });
+        self::assertSame(['fixture-model'], array_column($models->models(), 'id'));
+        self::assertSame(['fixture-model'], array_column($models->models(), 'id'));
+        self::assertSame(1, $calls, 'one subprocess, however often the picker opens');
+
+        $broken = new AcpModels(static fn (): string => throw new RuntimeException('fixture failure'));
+        self::assertSame([], $broken->models());
     }
 }

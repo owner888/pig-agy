@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.1.9] - 2026-12-03
+
+### Fixed
+
+- The CLI catalogue is fetched on first use and awaited, so the Web model dropdowns list `agy` too; a `get_available_models` answered before the old background warm-up finished reported no models at all.
+- A message typed while Antigravity was still setting up or finishing a turn goes back to the prompt with a notice instead of failing with `An Antigravity turn is already running`, and a model change asked mid-turn says to wait.
+
 ## [0.1.8] - 2026-12-03
 
 ### Fixed

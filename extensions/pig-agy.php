@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Pig\Async\Async;
 use Pig\CodingAgent\Extensions\Events\InputEvent;
 use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
@@ -72,6 +71,11 @@ return static function (ExtensionApi $pig): void {
                 if ($handoff->isBusy()) {
                     throw new RuntimeException('Handoff is in progress. Wait or use /agy cancel.');
                 }
+                if ($agent->isBusy()) {
+                    // A model change needs the idle ACP connection; asking mid-turn is not an error.
+                    $ctx->ui->notify('Antigravity is still working. Change the model when this turn ends.', 'warning');
+                    return;
+                }
                 // Select the route before the first ACP await. Even a failed setup stays
                 // selected until the person explicitly switches it off or starts /new.
                 $router->enable($ctx);
@@ -85,6 +89,13 @@ return static function (ExtensionApi $pig): void {
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $router): void {
         try {
             $router->enable($ctx);
+            if ($agent->isBusy()) {
+                // Typed while a turn (or the conversation's own setup) was still running: the
+                // words go back to the prompt rather than becoming an error nobody can act on.
+                $ctx->ui->setEditorText($prompt);
+                $ctx->ui->notify('Antigravity is still working. Your message is back in the prompt.', 'warning');
+                return;
+            }
             $answer = $agent->prompt($prompt, $ctx, $images);
             if ($answer['display']['nativeCards'] ?? false) {
                 // The unified renderer already drew and stored each tool once. Only the
@@ -114,13 +125,8 @@ return static function (ExtensionApi $pig): void {
         }
         return $router->handle($event, $ctx, $chat);
     });
-    $pig->on('session_start', static function ($event, ExtensionContext $ctx) use ($router, $models): void {
+    $pig->on('session_start', static function ($event, ExtensionContext $ctx) use ($router): void {
         $router->restore($ctx);
-        // The CLI's own model list, so `/model` can offer agy's models directly. Cached; an
-        // empty answer simply keeps the single agy row.
-        if ($ctx->hasUi) {
-            Async::spawn(static fn () => $models->warm());
-        }
     });
     $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent, $router, $handoff): void {
         $handoff->cancel();
