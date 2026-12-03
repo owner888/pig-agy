@@ -72,10 +72,10 @@ final class AcpTranscriptRenderer
             $box->addChild($card);
         }
         $content = [];
-        if (is_string($data['thought'] ?? null) && $data['thought'] !== '') {
-            $content[] = ['type' => 'thinking', 'thinking' => $data['thought']];
+        if (is_string($data['thought'] ?? null) && rtrim($data['thought']) !== '') {
+            $content[] = ['type' => 'thinking', 'thinking' => rtrim($data['thought'])];
         }
-        $content[] = ['type' => 'text', 'text' => $data['text'] !== '' ? $data['text'] : '(no text)'];
+        $content[] = ['type' => 'text', 'text' => rtrim($data['text']) !== '' ? rtrim($data['text']) : '(no text)'];
         $box->addChild(new AssistantMessageComponent(self::assistantMessage($content), outputPad: $options->outputPad));
         if (is_string($data['stopReason'] ?? null) && $data['stopReason'] !== 'end_turn') {
             $box->addChild(new Text($theme->fg('warning', Shell::sanitize('Stopped: ' . $data['stopReason'])), $options->outputPad, 0));
@@ -107,9 +107,9 @@ final class AcpTranscriptRenderer
                 continue;
             }
             if (($block['type'] ?? null) === 'thinking' && is_string($block['thinking'] ?? null)) {
-                $blocks[] = new ThinkingContent($block['thinking']);
+                $blocks[] = new ThinkingContent(rtrim($block['thinking']));
             } elseif (($block['type'] ?? null) === 'text' && is_string($block['text'] ?? null)) {
-                $blocks[] = new TextContent($block['text']);
+                $blocks[] = new TextContent(rtrim($block['text']));
             }
         }
 

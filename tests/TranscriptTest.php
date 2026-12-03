@@ -78,6 +78,7 @@ final class TranscriptTest extends TestCase
             $record->hostRunning($id);
             $view->update($record->liveSnapshot(), expanded: true, hideThinking: false);
             $before = Shell::sanitize(implode("\n", $view->render(100)));
+            self::assertStringStartsWith("\n", implode("\n", $view->render(100)), 'the live answer keeps the blank line a finished one has');
             self::assertStringContainsString('Visible live thought', $before);
             self::assertStringContainsString('read sample.txt', $before);
             self::assertSame('in_progress', $record->liveSnapshot()['tools'][$id]['status']);

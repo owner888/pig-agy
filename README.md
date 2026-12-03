@@ -112,7 +112,7 @@ Install the official [Antigravity CLI](https://antigravity.google/download/) and
 pig install git:github.com/owner888/pig-agy
 ```
 
-The extension then loads in normal pig launches, including `pig -r` and `pig -c`; no temporary `--extension` argument is needed. To pin this experimental release, use `git:github.com/owner888/pig-agy@v0.1.7` instead. Use `pig update git:github.com/owner888/pig-agy` to update the unpinned package.
+The extension then loads in normal pig launches, including `pig -r` and `pig -c`; no temporary `--extension` argument is needed. To pin this experimental release, use `git:github.com/owner888/pig-agy@v0.1.8` instead. Use `pig update git:github.com/owner888/pig-agy` to update the unpinned package.
 
 Resume an Antigravity-owned pig session with `pig -r` and type normally: its input mode restores automatically, and the first prompt reconnects its official ACP conversation. A previous ordinary pig conversation without an ACP binding is not replayed into Antigravity; use the reviewed task handoff below instead.
 

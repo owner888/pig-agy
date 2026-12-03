@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.8] - 2026-12-03
+
+### Fixed
+
+- The live answer keeps the native assistant message's spacing: one blank line above its first prose block, one between thought and reply or before a tool card, and no extra one when a tool card starts it. Trailing blank lines from the ACP stream are trimmed, so the gap above a card is no longer several lines.
+
 ## [0.1.7] - 2026-12-03
 
 ### Added

@@ -9,6 +9,7 @@ use Pig\CodingAgent\Interactive\ToolExecutionComponent;
 use Pig\CodingAgent\Theme\Themes;
 use Pig\Tui\Components\DefaultTextStyle;
 use Pig\Tui\Components\Markdown;
+use Pig\Tui\Components\Spacer;
 use Pig\Tui\Components\Text;
 use Pig\Tui\Container;
 
@@ -33,10 +34,21 @@ final class AcpLiveView extends Container
     public function update(array $snapshot, bool $expanded, bool $hideThinking): void
     {
         $this->clear();
+        // The gap the native assistant message puts above its first visible block, so the live
+        // answer sits under the question the way a finished one does.
+        // The blank line the native assistant message puts above its first visible block. A tool
+        // card brings its own, so one is added only when prose is what starts the view.
+        $startsWithProse = $snapshot['thought'] !== '' || $snapshot['text'] !== '';
+
+        if ($startsWithProse) {
+            $this->addChild(new Spacer(1));
+        }
+
         if ($snapshot['thought'] !== '') {
-            $this->thought->setText($snapshot['thought']);
+            $this->thought->setText(rtrim($snapshot['thought']));
             $this->addChild($hideThinking ? $this->thinkingLabel : $this->thought);
         }
+
         $cards = [];
         foreach ($snapshot['tools'] as $id => $tool) {
             $card = $this->cards[$id] ?? AcpTranscriptRenderer::card($tool, cardFactory: $this->cardFactory);
@@ -50,7 +62,12 @@ final class AcpLiveView extends Container
         $this->lastTools = $snapshot['tools'];
         $this->expanded = $expanded;
         if ($snapshot['text'] !== '') {
-            $this->answer->setText($snapshot['text']);
+            // A blank line between what came before and what was said, as the native component has it.
+            if ($snapshot['thought'] !== '' || $snapshot['tools'] !== []) {
+                $this->addChild(new Spacer(1));
+            }
+
+            $this->answer->setText(rtrim($snapshot['text']));
             $this->addChild($this->answer);
         }
     }
