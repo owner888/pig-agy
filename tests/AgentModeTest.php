@@ -179,6 +179,8 @@ PHP);
                     $router->disable($context);
                     self::assertNotNull($first, implode(' | ', $notices));
                     self::assertStringStartsWith('Turn 1:', $first['text']);
+                    // Named from the first prompt, because the pig model that would name it never runs here.
+                    self::assertSame('fixture-agent-read', $started->session->getSessionName());
                     self::assertStringContainsString('sample payload for ACP', $first['text']);
                     self::assertSame('fixture-agent-read', $first['display']['prompt']);
                     self::assertSame('fixture-deep', $first['display']['model']);
@@ -209,6 +211,7 @@ PHP);
                     self::assertSame('Antigravity Mode: Plan [plan]', $agent->configure('mode', $context, 'plan')['message']);
                     self::assertFalse($agent->configure('mode', $context, 'not-offered')['ok']);
                     $second = $agent->prompt('fixture-agent-read-config-update', $context);
+                    self::assertSame('fixture-agent-read', $started->session->getSessionName(), 'a later prompt does not rename it');
                     self::assertSame('plan', $second['display']['mode']);
                     self::assertStringStartsWith('Turn 2:', $second['text']);
                     self::assertSame('Selection cancelled.', $agent->configure('thought_level', $context)['message']);

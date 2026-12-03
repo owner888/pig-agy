@@ -154,6 +154,15 @@ final class AcpAgent
         if ($prompt === '' && $images === []) {
             throw new RuntimeException('Empty Antigravity prompt');
         }
+        // pig names a session after its first prompt with a model call, and an ACP turn never
+        // reaches that path. The person's own words name it instead.
+        if ($ctx->session !== null && $ctx->session->getSessionName() === null) {
+            $name = trim((string) preg_replace('/\s+/u', ' ', $prompt));
+
+            if ($name !== '') {
+                $ctx->session->setSessionName(mb_substr($name, 0, 40, 'UTF-8'));
+            }
+        }
         return $this->withSession($ctx, function () use ($prompt, $ctx, $images): array {
             if ($images !== [] && !$this->supportsImages) {
                 throw new RuntimeException('This ACP server does not advertise image prompts');

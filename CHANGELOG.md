@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.1.10] - 2026-12-03
+
+### Fixed
+
+- An ACP conversation is named from the first prompt when it has no name, instead of staying `New session` for ever. pig names a session with a model call after its first turn, and an owned session never reaches that path.
+
 ## [0.1.9] - 2026-12-03
 
 ### Fixed

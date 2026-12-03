@@ -112,7 +112,7 @@ ACP 返回 `usage_update` 时，pig-agy 在支持外部 Agent 的原有底栏上
 pig install git:github.com/owner888/pig-agy
 ```
 
-安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.9`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
+安装后普通启动（包括 `pig -r` 和 `pig -c`）自动加载扩展，无需临时传入 `--extension`。如需固定当前实验版本，可使用 `git:github.com/owner888/pig-agy@v0.1.10`。未固定版本时可通过 `pig update git:github.com/owner888/pig-agy` 更新。
 
 使用 `pig -r` 恢复 Antigravity 专属会话后直接正常输入即可，自动恢复输入模式，并在首条提示时重新连接其官方 ACP 会话。之前仅使用普通 pig 模型、没有 ACP 绑定的长对话不会自动重放给 Antigravity，请使用下面的人工审核任务交接功能。
 
