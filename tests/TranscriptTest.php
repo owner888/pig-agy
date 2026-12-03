@@ -43,8 +43,8 @@ final class TranscriptTest extends TestCase
             $record->update(['sessionUpdate' => 'tool_call', 'toolCallId' => 'mcp', 'title' => 'Run mcp_pig-tools_read']);
             $id = $record->hostStart('read', ['path' => 'sample.txt']);
             $record->hostRunning($id);
-            self::assertContains('[in_progress] pig: read', $record->previewLines());
             $record->hostFinished($id, new AgentToolResult([new TextContent('Fixture payload')]), 12);
+            self::assertSame(['Visible reasoning'], $record->previewLines(), 'the live widget shows the answer text, not a second tool list');
             $record->update(['sessionUpdate' => 'tool_call_update', 'toolCallId' => 'mcp', 'status' => 'completed']);
             $record->update(['sessionUpdate' => 'agent_message_chunk', 'content' => ['text' => 'Final ']]);
             $record->update(['sessionUpdate' => 'agent_message_chunk', 'content' => ['text' => '**reply**']]);
@@ -59,7 +59,7 @@ final class TranscriptTest extends TestCase
             $component = AcpTranscriptRenderer::render($message, new ToolRenderResultOptions(expanded: true), Themes::theme());
             self::assertNotNull($component);
             $rendered = Shell::sanitize(implode("\n", $component->render(100)));
-            foreach (['Antigravity', 'auto', 'ACP context: 1,200/200,000', 'Read sample.txt', '1 image attachment(s)', 'Visible reasoning', 'read sample.txt', 'Fixture payload', 'Native observation', 'Final reply', 'Stopped: cancelled'] as $text) {
+            foreach (['Read sample.txt', '1 image attachment(s)', 'Visible reasoning', 'read sample.txt', 'Fixture payload', 'Native observation', 'Final reply', 'Stopped: cancelled'] as $text) {
                 self::assertStringContainsString($text, $rendered);
             }
         } finally {
@@ -132,6 +132,38 @@ final class TranscriptTest extends TestCase
             $rendered = Shell::sanitize(implode("\n", $component->render(100)));
             self::assertStringContainsString('Native call: actual argument', $rendered);
             self::assertStringContainsString('Native result: original detail blocks=2', $rendered);
+        } finally {
+            $this->tearDownGlobalTheme();
+        }
+    }
+
+    public function testADisplayOnlyTurnIsDrawnAsAnyOtherModelsTurn(): void
+    {
+        $this->setUpGlobalTheme();
+        try {
+            $prompt = new CustomMessage(AcpTranscriptRenderer::TYPE, [], details: [
+                'phase' => 'prompt', 'prompt' => 'fixture question', 'text' => '', 'model' => 'fixture-model',
+                'thinking' => 'high', 'mode' => 'auto', 'inputImages' => 0,
+                'displayMessage' => ['role' => 'user', 'content' => [['type' => 'text', 'text' => 'fixture question']], 'replayOnly' => true],
+            ]);
+            $draw = static fn (CustomMessage $message): string => Shell::sanitize(implode("\n", AcpTranscriptRenderer::render($message, new ToolRenderResultOptions(expanded: true), Themes::theme())->render(100)));
+            $asked = $draw($prompt);
+            self::assertStringContainsString('fixture question', $asked);
+            self::assertStringNotContainsString('You', $asked);
+            self::assertStringNotContainsString('Antigravity', $asked);
+
+            $reply = new CustomMessage(AcpTranscriptRenderer::TYPE, [], details: [
+                'phase' => 'reply', 'prompt' => 'fixture question', 'text' => 'fixture answer',
+                'thought' => 'fixture reasoning', 'model' => 'fixture-model', 'thinking' => 'high', 'mode' => 'auto',
+                'stopReason' => 'end_turn',
+                'displayMessage' => ['role' => 'assistant', 'content' => [['type' => 'thinking', 'thinking' => 'fixture reasoning'], ['type' => 'text', 'text' => 'fixture answer']]],
+            ]);
+            $answered = $draw($reply);
+            self::assertStringContainsString('fixture answer', $answered);
+            self::assertStringContainsString('fixture reasoning', $answered);
+            self::assertStringNotContainsString('Antigravity reply', $answered);
+            self::assertStringNotContainsString('ACP context:', $answered);
+            self::assertStringNotContainsString('Antigravity', $answered);
         } finally {
             $this->tearDownGlobalTheme();
         }

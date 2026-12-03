@@ -6,20 +6,24 @@ namespace PigAgy;
 
 use Closure;
 use Pig\Agent\AgentToolResult;
+use Pig\Ai\Api;
+use Pig\Ai\AssistantMessage;
+use Pig\Ai\StopReason;
 use Pig\Ai\TextContent;
+use Pig\Ai\ThinkingContent;
+use Pig\Ai\Usage;
 use Pig\CodingAgent\Extensions\ToolRenderResultOptions;
+use Pig\CodingAgent\Interactive\AssistantMessageComponent;
 use Pig\CodingAgent\Interactive\ToolExecutionComponent;
+use Pig\CodingAgent\Interactive\UserMessageComponent;
 use Pig\CodingAgent\Session\CustomMessage;
 use Pig\CodingAgent\Session\SessionCodec;
 use Pig\CodingAgent\Theme\Theme;
-use Pig\CodingAgent\Theme\Themes;
 use Pig\CodingAgent\Tools\Shell;
-use Pig\Tui\Components\Markdown;
-use Pig\Tui\Components\Spacer;
 use Pig\Tui\Components\Text;
 use Pig\Tui\Container;
 
-/** Display-only custom-message renderer using pig's existing tool cards and Markdown. */
+/** Display-only custom-message renderer using pig's own message and tool components. */
 final class AcpTranscriptRenderer
 {
     public const string TYPE = 'agy-transcript';
@@ -27,38 +31,37 @@ final class AcpTranscriptRenderer
     public static function render(CustomMessage $message, ToolRenderResultOptions $options, Theme $theme, ?Closure $cardFactory = null): ?Container
     {
         $data = $message->details;
-        if (!is_array($data) || !is_string($data['prompt'] ?? null) || !is_string($data['text'] ?? null)) {
+
+        if (!is_array($data)) {
             return null;
         }
+
+        $shown = $data['displayMessage'] ?? null;
+
+        // Anything else is a record an older version wrote; it has the legacy fields instead.
+        if (!is_array($shown) || !is_array($shown['content'] ?? null)) {
+            if (!is_string($data['prompt'] ?? null) || !is_string($data['text'] ?? null)) {
+                return null;
+            }
+        }
+
+        // A display-only turn is drawn as the same user bubble and assistant message as any
+        // other model's: no extra headings or labels — the footer already names the model.
+        if (is_array($shown) && is_array($shown['content'] ?? null)) {
+            if (($shown['role'] ?? null) === 'user') {
+                return new UserMessageComponent(self::textOf($shown['content']), outputPad: $options->outputPad);
+            }
+            if (($shown['role'] ?? null) === 'assistant') {
+                return new AssistantMessageComponent(self::assistantMessage($shown['content']), outputPad: $options->outputPad);
+            }
+        }
+        // Older records have no `displayMessage`: draw them the same way, from their own fields.
         $box = new Container();
-        $model = is_string($data['model'] ?? null) ? ' · ' . $data['model'] : '';
-        $thinking = is_string($data['thinking'] ?? null) ? ' · ' . $data['thinking'] : '';
-        $mode = is_string($data['mode'] ?? null) ? ' · ' . $data['mode'] : '';
-        $phase = $data['phase'] ?? null;
-        if ($phase !== 'reply') {
-            $box->addChild(new Text($theme->fg('accent', Shell::sanitize('Antigravity' . $model . $thinking . $mode)), $options->outputPad, 0));
+        if ($data['prompt'] !== '') {
+            $box->addChild(new UserMessageComponent(Shell::sanitize($data['prompt']), outputPad: $options->outputPad));
         }
-        $usage = is_array($data['usage'] ?? null) ? AcpContextUsage::fromUpdate($data['usage']) : null;
-        if ($usage !== null) {
-            $box->addChild(new Text($theme->fg('dim', $usage->line()), $options->outputPad, 0));
-        }
-        if ($phase !== 'reply') {
-            $box->addChild(new Text($theme->fg('dim', 'You'), $options->outputPad, 0));
-            if ($data['prompt'] !== '') {
-                $box->addChild(new Markdown(Shell::sanitize($data['prompt']), $options->outputPad, 0, Themes::getMarkdownTheme()));
-            }
-            if (is_int($data['inputImages'] ?? null) && $data['inputImages'] > 0) {
-                $box->addChild(new Text($theme->fg('dim', $data['inputImages'] . ' image attachment(s)'), $options->outputPad, 0));
-            }
-        }
-        if ($phase === 'prompt') {
-            return $box;
-        }
-        if (is_string($data['thought'] ?? null) && $data['thought'] !== '') {
-            $box->addChild(new Text($theme->fg('dim', 'Antigravity reasoning'), $options->outputPad, 0));
-            if ($options->expanded) {
-                $box->addChild(new Markdown(Shell::sanitize($data['thought']), $options->outputPad, 0, Themes::getMarkdownTheme()));
-            }
+        if (is_int($data['inputImages'] ?? null) && $data['inputImages'] > 0) {
+            $box->addChild(new Text($theme->fg('dim', $data['inputImages'] . ' image attachment(s)'), $options->outputPad, 0));
         }
         foreach (is_array($data['tools'] ?? null) ? $data['tools'] : [] as $tool) {
             if (!is_array($tool) || !is_string($tool['name'] ?? null) || !is_string($tool['status'] ?? null)) {
@@ -68,13 +71,49 @@ final class AcpTranscriptRenderer
             self::updateCard($card, $tool, $options->expanded);
             $box->addChild($card);
         }
-        $box->addChild(new Spacer(1));
-        $box->addChild(new Text($theme->fg('dim', 'Antigravity reply'), $options->outputPad, 0));
-        $box->addChild(new Markdown(Shell::sanitize($data['text'] !== '' ? $data['text'] : '(no text)'), $options->outputPad, 0, Themes::getMarkdownTheme()));
+        $content = [];
+        if (is_string($data['thought'] ?? null) && $data['thought'] !== '') {
+            $content[] = ['type' => 'thinking', 'thinking' => $data['thought']];
+        }
+        $content[] = ['type' => 'text', 'text' => $data['text'] !== '' ? $data['text'] : '(no text)'];
+        $box->addChild(new AssistantMessageComponent(self::assistantMessage($content), outputPad: $options->outputPad));
         if (is_string($data['stopReason'] ?? null) && $data['stopReason'] !== 'end_turn') {
             $box->addChild(new Text($theme->fg('warning', Shell::sanitize('Stopped: ' . $data['stopReason'])), $options->outputPad, 0));
         }
         return $box;
+    }
+
+    /** @param list<array<string, mixed>> $content */
+    private static function textOf(array $content): string
+    {
+        $text = '';
+
+        foreach ($content as $block) {
+            if (is_array($block) && ($block['type'] ?? null) === 'text' && is_string($block['text'] ?? null)) {
+                $text .= $block['text'];
+            }
+        }
+
+        return $text;
+    }
+
+    /** The turn's own blocks in pig's assistant message, so the native component draws them. */
+    private static function assistantMessage(array $content): AssistantMessage
+    {
+        $blocks = [];
+
+        foreach ($content as $block) {
+            if (!is_array($block)) {
+                continue;
+            }
+            if (($block['type'] ?? null) === 'thinking' && is_string($block['thinking'] ?? null)) {
+                $blocks[] = new ThinkingContent($block['thinking']);
+            } elseif (($block['type'] ?? null) === 'text' && is_string($block['text'] ?? null)) {
+                $blocks[] = new TextContent($block['text']);
+            }
+        }
+
+        return new AssistantMessage($blocks, Api::OpenAiCompletions, 'agy', 'agy', new Usage(), StopReason::Stop);
     }
 
     public static function card(array $tool, int $outputPad = 1, ?Closure $cardFactory = null): ToolExecutionComponent

@@ -130,7 +130,7 @@ final class BridgeTest extends TestCase
         });
     }
 
-    public function testPermissionCallbackCanSelectOnlyAnOfferedOneTimeOption(): void
+    public function testPermissionCallbackCanSelectOnlyAnOptionTheServerOffered(): void
     {
         Async::run(function (): void {
             $selected = 'allow-once';
@@ -146,7 +146,10 @@ final class BridgeTest extends TestCase
                 self::assertSame(['permission' => 'selected', 'optionId' => 'allow-once'], $client->request('permission', []));
                 $selected = 'reject-once';
                 self::assertSame(['permission' => 'selected', 'optionId' => 'reject-once'], $client->request('permission', []));
-                foreach (['allow-always', 'invented', null] as $selected) {
+                // The server offers allow_always too, and an explicit choice of it is its own option.
+                $selected = 'allow-always';
+                self::assertSame(['permission' => 'selected', 'optionId' => 'allow-always'], $client->request('permission', []));
+                foreach (['invented', null] as $selected) {
                     self::assertSame(['permission' => 'cancelled', 'optionId' => null], $client->request('permission', []));
                 }
                 self::assertSame(array_fill(0, 5, 'fixture_echo'), $seen);

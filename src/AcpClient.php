@@ -90,6 +90,11 @@ final class AcpClient
         $this->transport->send(['jsonrpc' => '2.0', 'method' => $method, 'params' => (object) $params]);
     }
 
+    public function isClosed(): bool
+    {
+        return $this->closed;
+    }
+
     public function close(): void
     {
         $this->fail(new RuntimeException('ACP connection closed'));
@@ -119,7 +124,7 @@ final class AcpClient
         }
     }
 
-    /** The callback returns an actual one-time option selected by the person, or null. */
+    /** The callback returns an option the server offered and the person selected, or null. */
     private function answerPermission(array $message): void
     {
         try {
@@ -128,7 +133,7 @@ final class AcpClient
             $outcome = ['outcome' => 'cancelled'];
             foreach ($params['options'] ?? [] as $option) {
                 if (is_string($selected) && ($option['optionId'] ?? null) === $selected
-                    && in_array($option['kind'] ?? null, ['allow_once', 'reject_once'], true)) {
+                    && in_array($option['kind'] ?? null, ['allow_once', 'allow_always', 'reject_once', 'reject_always'], true)) {
                     $outcome = ['outcome' => 'selected', 'optionId' => $selected];
                     break;
                 }

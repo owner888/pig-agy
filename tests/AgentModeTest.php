@@ -22,6 +22,8 @@ use PigAgy\ToolBridge;
 
 final class AgentModeTest extends TestCase
 {
+    use \Pig\CodingAgent\Test\GlobalThemeFixture;
+
     private function agent(): AcpAgent
     {
         return new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(
@@ -63,11 +65,23 @@ PHP);
             $confirmations = [];
             $approveHost = true;
             $approveAcp = true;
+            $chooseAlways = false;
             $menuValue = 'fixture-deep';
             $configMenus = [];
             $displayEvents = [];
+            $widgetPlacements = [];
             $ui = $this->createStub(ExtensionUi::class);
-            $ui->method('select')->willReturnCallback(static function (string $heading, array $choices) use (&$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus): ?string {
+            $ui->method('getToolsExpanded')->willReturn(true);
+            $notices = [];
+            $ui->method('notify')->willReturnCallback(static function (string $message) use (&$notices): void {
+                $notices[] = $message;
+            });
+            $ui->method('setWidget')->willReturnCallback(static function (string $key, mixed $content, array $options = []) use (&$widgetPlacements): void {
+                if ($content !== null) {
+                    $widgetPlacements[] = [$key, $options['placement'] ?? 'above'];
+                }
+            });
+            $ui->method('select')->willReturnCallback(static function (string $heading, array $choices) use (&$confirmations, &$approveHost, &$approveAcp, &$chooseAlways, &$menuValue, &$configMenus): ?string {
                 if (in_array($heading, ['Antigravity Model', 'Antigravity Thinking Level', 'Antigravity Mode'], true)) {
                     $configMenus[] = [$heading, $choices];
                     if ($menuValue !== null) {
@@ -80,10 +94,30 @@ PHP);
                     return null;
                 }
                 [$title, $message] = explode("\n", $heading, 2);
-                self::assertSame(['Reject', $title === 'Start Antigravity ACP?' ? 'Allow project reads for this session' : 'Allow once'], $choices);
+                $expected = $title === 'Start Antigravity ACP?'
+                    ? ['Reject', 'Allow project reads for this session']
+                    : ['Always allow (this conversation)', 'Allow once', 'Reject'];
+                self::assertSame($expected, $choices);
+                $pick = static function (string $prefix) use ($choices): string {
+                    foreach ($choices as $choice) {
+                        if (str_starts_with($choice, $prefix)) {
+                            return $choice;
+                        }
+                    }
+                    return 'Reject';
+                };
                 $confirmations[] = [$title, $message];
-                $approved = str_starts_with($title, 'Antigravity requests pig tool:') ? $approveHost : ($title === 'Antigravity tool permission (once)' ? $approveAcp : true);
-                return $approved ? $choices[1] : 'Reject';
+                if (str_starts_with($title, 'Antigravity tool permission')) {
+                    if (!$approveAcp) {
+                        return 'Reject';
+                    }
+                    return $chooseAlways ? $pick('Always allow') : $pick('Allow once');
+                }
+                if ($title === 'Start Antigravity ACP?' || str_starts_with($title, 'Resume Antigravity ACP?')) {
+                    return $choices[1];
+                }
+                $approved = str_starts_with($title, 'Antigravity requests pig tool:') ? $approveHost : true;
+                return $approved ? $pick('Allow once') : 'Reject';
             });
             $pig = getenv('PIG_DIR') ?: dirname(__DIR__, 2) . '/pig';
             $startHost = static function () use ($root, $pig, $ui, &$displayEvents) {
@@ -111,9 +145,12 @@ PHP);
             };
             $started = $startHost();
             $agent = $this->agent();
-            Async::run(function () use ($agent, $started, &$confirmations, &$approveHost, &$approveAcp, &$menuValue, &$configMenus, &$displayEvents): void {
+            Async::run(function () use ($agent, $started, &$confirmations, &$approveHost, &$approveAcp, &$chooseAlways, &$menuValue, &$configMenus, &$displayEvents, &$widgetPlacements, &$notices): void {
                 $runner = $started->extensionRunner;
                 $runner->emit(new SessionStartEvent());
+                // The terminal is where the live answer is drawn into the transcript.
+                $this->setUpGlobalTheme();
+                $started->session->setMode('tui');
                 try {
                     $context = $runner->context();
                     self::assertTrue($context->hasUi);
@@ -140,15 +177,16 @@ PHP);
                     });
                     self::assertSame('handled', $routed->action);
                     $router->disable($context);
+                    self::assertNotNull($first, implode(' | ', $notices));
                     self::assertStringStartsWith('Turn 1:', $first['text']);
                     self::assertStringContainsString('sample payload for ACP', $first['text']);
                     self::assertSame('fixture-agent-read', $first['display']['prompt']);
                     self::assertSame('fixture-deep', $first['display']['model']);
                     self::assertSame('high', $first['display']['thinking']);
                     self::assertSame('auto', $first['display']['mode']);
-                    self::assertSame('(agy) fixture-deep • high · auto', $agent->modelLabel());
+                    self::assertSame('agy/fixture-deep • high · auto', $agent->modelLabel());
                     self::assertSame(['used' => 1200, 'size' => 200000], $first['display']['usage']);
-                    self::assertSame('ACP context: 1,200/200,000 (0.6%)', $agent->usageLine());
+                    self::assertSame('0.6%/200k', $agent->usageLine());
                     self::assertSame('Fixture reasoning', $first['display']['thought']);
                     self::assertCount(2, $first['display']['tools']); // native observation + one actual pig execution, no duplicate MCP card
                     self::assertSame(['agy', 'pig'], array_column($first['display']['tools'], 'source'));
@@ -156,13 +194,14 @@ PHP);
                     self::assertSame(['completed', 'completed'], array_column($first['display']['tools'], 'status'));
                     self::assertStringContainsString('sample payload for ACP', $first['display']['tools'][1]['result']['content'][0]['text']);
                     self::assertStringNotContainsString('native raw data', json_encode($first['display'], JSON_THROW_ON_ERROR));
+                    self::assertContains(['agy-response', 'transcript'], $widgetPlacements, 'the live answer scrolls with the conversation');
                     self::assertTrue($first['display']['nativeCards']);
                     $starts = array_values(array_filter($displayEvents, static fn (array $event): bool => $event['type'] === 'tool_execution_start'));
                     $ends = array_values(array_filter($displayEvents, static fn (array $event): bool => $event['type'] === 'tool_execution_end'));
                     self::assertSame(['read', 'agy/Fixture native action'], array_column($starts, 'toolName'));
                     self::assertSame(array_column($starts, 'toolCallId'), array_column($ends, 'toolCallId'));
                     self::assertStringContainsString('sample payload for ACP', $ends[0]['result']['content'][0]['text']);
-                    self::assertSame('Status: completed', $ends[1]['result']['content'][0]['text']);
+                    self::assertSame([], $ends[1]['result']['content']);
                     self::assertSame([], CodingAgent::toLlm($started->session->messages()));
                     self::assertCount(3, $started->session->messages()); // prompt and exactly two display-only tool records
                     self::assertSame('Antigravity Model: Fixture Fast [fixture-fast]', $agent->configure('model', $context, 'fixture-fast')['message']);
@@ -215,6 +254,10 @@ PHP);
                     $started->session->setActiveTools(['codemode']);
                     self::assertStringEndsWith('not exposed', $agent->prompt('fixture-agent-read', $context)['text']);
                     self::assertFalse($agent->isBusy());
+                    // A row built from `agy models` names model and effort together; the ACP
+                    // session offers them as two options.
+                    self::assertSame('Antigravity Model: Fixture Deep [fixture-deep] · thinking high', $agent->configure('model', $context, 'fixture-deep-high')['message']);
+                    self::assertSame('agy/fixture-deep • high · plan', $agent->modelLabel());
                     $agent->close();
                     self::assertNull($agent->usageLine());
                     $started->session->setActiveTools(['find']);
@@ -240,7 +283,7 @@ PHP);
                 $agent = $this->agent();
                 $approveHost = false;
                 $approveAcp = true;
-                Async::run(function () use ($agent, $started, $exposureName, &$approveHost, &$approveAcp, &$confirmations): void {
+                Async::run(function () use ($agent, $started, $exposureName, &$approveHost, &$approveAcp, &$chooseAlways, &$confirmations): void {
                     $runner = $started->extensionRunner;
                     $runner->emit(new SessionStartEvent());
                     try {
@@ -278,6 +321,18 @@ PHP);
                         self::assertStringNotContainsString('must not be disclosed', $answer);
                         $approveAcp = false;
                         self::assertStringEndsWith('ACP permission denied', $agent->prompt('fixture-agent-codemode', $context)['text']);
+
+                        // The server's own "always" option: one decision covers this conversation.
+                        $approveAcp = true;
+                        $chooseAlways = true;
+                        $before = count($confirmations);
+                        $always = $agent->prompt('fixture-agent-codemode', $context);
+                        self::assertStringContainsString('sample payload for ACP', $always['text']);
+                        self::assertCount($before + 1, $confirmations); // one ACP decision, no duplicate host dialog
+                        $again = $agent->prompt('fixture-agent-codemode', $context);
+                        self::assertStringContainsString('sample payload for ACP', $again['text']);
+                        self::assertCount($before + 1, $confirmations); // neither side asks again in this conversation
+                        $chooseAlways = false;
                         $started->session->setActiveTools(['read']);
                         self::assertStringEndsWith('not exposed', $agent->prompt('fixture-agent-codemode', $context)['text']);
                     } finally {
@@ -287,6 +342,7 @@ PHP);
                 });
             }
         } finally {
+            $this->tearDownGlobalTheme();
             ExternalTool::forget();
             foreach ($environment as $key => $value) {
                 putenv($value === false ? $key : $key . '=' . $value);
@@ -297,6 +353,48 @@ PHP);
                     rmdir($entry->getPathname());
                 } else {
                     unlink($entry->getPathname());
+                }
+            }
+            rmdir($root);
+        }
+    }
+
+    public function testConnectionClosingDuringInitialModeSelectionKeepsOwnership(): void
+    {
+        $root = sys_get_temp_dir() . '/pig-agy-config-failure-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        try {
+            foreach ([true, false] as $saved) {
+                $pig = new \Pig\Agent\Agent(new \Pig\Agent\AgentOptions(streamFn: static fn () => throw new LogicException('No pig model may run')));
+                $store = $saved ? \Pig\CodingAgent\Session\SessionManager::create($root, $root . '/owned.jsonl') : null;
+                $session = new \Pig\CodingAgent\Session\AgentSession($pig, $root, $store);
+                $ui = $this->createStub(ExtensionUi::class);
+                $ui->method('select')->willReturnCallback(static fn (string $title, array $choices): string => end($choices));
+                $ctx = new ExtensionContext($root, store: $store, ui: $ui, hasUi: true, session: $session);
+                $router = new AcpInputRouter();
+                $router->enable($ctx);
+                $agent = new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(
+                    new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-acp.php', $root . '/fixture-state.json', '--close-on-config'], cwd: $cwd), $update, $permission,
+                ), onConversation: $router->claim(...));
+                try {
+                    Async::run(static fn () => $agent->configure('model', $ctx));
+                    self::fail('Fixture closes its connection during mode selection');
+                } catch (RuntimeException $error) {
+                    self::assertStringContainsString('ACP connection closed', $error->getMessage());
+                }
+                self::assertFalse($agent->hasConversation());
+                self::assertTrue($router->isOwned());
+                self::assertSame($saved, \PigAgy\AcpBinding::isOwned($ctx));
+                if ($saved) {
+                    self::assertSame('fixture-session', \PigAgy\AcpBinding::load($ctx)['sessionId']);
+                }
+                self::assertTrue($router->guardPigRun($ctx));
+                self::assertSame('handled', $router->handle(new InputEvent('hello after disconnect'), $ctx, static function (): void {})->action);
+            }
+        } finally {
+            foreach (glob($root . '/*') ?: [] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
                 }
             }
             rmdir($root);

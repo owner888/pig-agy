@@ -18,6 +18,34 @@ use PigAgy\AcpInputRouter;
 
 final class InputRouterTest extends TestCase
 {
+    private ?string $home = null;
+    /** @var array<string, string|false> */
+    private array $environment = [];
+
+    protected function setUp(): void
+    {
+        ExtensionApi::forgetSessionDeletionHandlers();
+        // The extension reads the person's own `agy.*` settings; a test must not inherit them.
+        $this->home = sys_get_temp_dir() . '/pig-agy-router-home-' . bin2hex(random_bytes(8));
+        mkdir($this->home, 0700);
+        foreach (['PIG_CODING_AGENT_DIR', 'PI_HOME'] as $key) {
+            $this->environment[$key] = getenv($key);
+            putenv($key . '=' . $this->home);
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        ExtensionApi::forgetSessionDeletionHandlers();
+        foreach ($this->environment as $key => $value) {
+            putenv($value === false ? $key : $key . '=' . $value);
+        }
+        if ($this->home !== null) {
+            @unlink($this->home . '/settings.json');
+            @rmdir($this->home);
+        }
+    }
+
     public function testOnlyExplicitInteractiveModeRoutesRawUserInput(): void
     {
         $router = new AcpInputRouter();
@@ -38,17 +66,17 @@ final class InputRouterTest extends TestCase
         $image = new ImageContent('aW1hZ2UtZml4dHVyZQ==', 'image/png');
         self::assertSame('handled', $router->handle(new InputEvent("  raw text\n", [$image]), $ctx, $chat)->action);
         self::assertSame([["  raw text\n", [$image]]], $received);
-        self::assertSame('continue', $router->handle(new InputEvent('/review file'), $ctx, $chat)->action);
-        self::assertSame('continue', $router->handle(new InputEvent('background', source: 'extension'), $ctx, $chat)->action);
+        self::assertSame('handled', $router->handle(new InputEvent('/review file'), $ctx, $chat)->action);
+        self::assertSame('handled', $router->handle(new InputEvent('background', source: 'extension'), $ctx, $chat)->action);
         self::assertSame('handled', $router->handle(new InputEvent('RPC text', source: 'rpc'), $ctx, $chat)->action);
         self::assertCount(2, $received);
         $idle = false;
         self::assertSame('handled', $router->handle(new InputEvent('queued', streamingBehavior: 'followUp'), $ctx, $chat)->action);
         self::assertCount(2, $received);
-        self::assertStringContainsString('cannot be queued', $notices[0]);
+        self::assertStringContainsString('cannot be queued', end($notices));
         $idle = true;
         self::assertSame('handled', $router->handle(new InputEvent('failure'), $ctx, static fn () => throw new RuntimeException('fixture refusal'))->action);
-        self::assertStringContainsString('fixture refusal', $notices[1]);
+        self::assertStringContainsString('fixture refusal', end($notices));
         $router->disable($ctx);
         self::assertNull($status['agy-route']);
         self::assertSame('continue', $router->handle(new InputEvent('normal again'), $ctx, $chat)->action);
@@ -79,7 +107,7 @@ final class InputRouterTest extends TestCase
             ($api->handlers('session_start')[0])(new SessionStartEvent('resume'), $resumed);
             self::assertNull($status['agy-route']); // current pig uses the existing model footer
             self::assertSame('agy', $api->externalAgents()['agy']->label);
-            self::assertSame('agy (ACP)', ($api->externalAgents()['agy']->state)($resumed)['label']);
+            self::assertSame('agy', ($api->externalAgents()['agy']->state)($resumed)['label']);
             self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('background', source: 'extension'), $resumed)->action);
             self::assertTrue(($api->handlers('session_before_compact')[0])(null, $resumed)->cancel);
             self::assertTrue(($api->handlers('session_before_tree')[0])((object) ['preparation' => (object) ['userWantsSummary' => true]], $resumed)->cancel);
@@ -131,6 +159,46 @@ final class InputRouterTest extends TestCase
                     unlink($file);
                 }
             }
+            rmdir($root);
+        }
+    }
+
+    public function testSelectingAgyGuardsPigBeforeAcpSetupCompletesAndAfterFailure(): void
+    {
+        $root = sys_get_temp_dir() . '/pig-agy-select-test-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        try {
+            $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model may run')));
+            $session = new AgentSession($agent, $root);
+            $api = new ExtensionApi($root, 'pig-agy.php');
+            (require __DIR__ . '/../extensions/pig-agy.php')($api);
+            $choice = $api->externalAgents()['agy'];
+            $aborted = false;
+            $attempts = 0;
+            $ui = $this->createStub(ExtensionUi::class);
+            $ctx = new ExtensionContext($root, abort: static function () use (&$aborted): void { $aborted = true; }, ui: $ui, hasUi: true, session: $session);
+            ($api->handlers('session_start')[0])(new SessionStartEvent(), $ctx);
+            $ui->method('select')->willReturnCallback(static function () use ($api, $choice, $ctx, &$aborted, &$attempts): string {
+                $attempts++;
+                self::assertSame('agy', ($choice->state)($ctx)['label']);
+                // A native turn arriving while the external selector is parked must be blocked.
+                ($api->handlers('before_agent_start')[0])(null, $ctx);
+                self::assertTrue($aborted);
+                return 'Reject'; // no real ACP login or connection
+            });
+            try {
+                ($choice->select)($ctx, null);
+                self::fail('Fixture rejects ACP setup');
+            } catch (RuntimeException $error) {
+                self::assertStringContainsString('not approved', $error->getMessage());
+            }
+            self::assertSame('agy', ($choice->state)($ctx)['label']);
+            self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('hello after failure'), $ctx)->action);
+            self::assertSame(2, $attempts);
+            ($api->commands()['agy']->handler)('off', $ctx);
+            self::assertNull(($choice->state)($ctx));
+            self::assertSame('continue', ($api->handlers('input')[0])(new InputEvent('ordinary prompt'), $ctx)->action);
+        } finally {
             rmdir($root);
         }
     }

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## [0.1.7] - 2026-12-03
+
+### Added
+
+- The personal setting `agy.skipPermissions` (default false) adds the official `--dangerously-skip-permissions` to `agy acp`, so agy stops asking for its own native actions. It is read from the person's global settings only, never a project file; `--sandbox` stays, pig's own host-tool dialogs and hooks are unchanged, and every ACP permission request still defaults to refusal.
+- The personal setting `agy.skipHostReview` (default false) skips pig's own per-call host dialog for the whole conversation; pig's hooks, codemode's sandbox and any ACP permission request that arrives still apply. Global settings only, like `agy.skipPermissions`.
+- The personal setting `agy.skipStartupApproval` (default false) answers the conversation-start dialog without adding anything to the transcript.
+- Offer the server's own `allow_always` permission option as "Always allow (this conversation)", and the same choice on the host tool dialog. A recognized host tool then needs no further confirmation from either side until the ACP conversation closes. When the server offers it, that option is the menu's first and default choice (Enter takes it), followed by Allow once and Reject; Escape still refuses. Only options the server actually sends are shown, and an explicit choice outlives a later refusal toggle in the same conversation.
+
+### Fixed
+
+- Select the agy route before ACP initialization or model configuration can suspend, and block native pig turns while selected instead of closing a busy ACP connection to start one. Persist and claim ownership immediately after a returned conversation ID, so a later configuration failure cannot route input back to pig. Dispose a disconnected transport before the next explicit operation without retrying the failed request.
+
+## Unreleased
+
+### Changed
+
+- Stream the live answer inside the transcript (`placement: 'transcript'`) instead of a pinned panel, so it scrolls with the conversation and, when the turn ends, is replaced by the same user/assistant records any model leaves.
+- Draw a display-only turn as the same user bubble and assistant message as any other model: no `Antigravity` header, `You`/`Antigravity reply` labels or context line in the transcript. The footer keeps the model in the same `agy/<model> • level` shape as any provider and its context reading as `1.3%/1.0M`, a finished native step adds no invented result text, and the in-flight Web widget no longer lists tools a second time.
+- Offer the official CLI's own models (`agy models`) directly in `/model` as `agy/<model-id>` rows, and in the Web model dropdowns, instead of one agy row that opens a second dialog. The list is cached from `session_start` and an empty answer keeps the single row. Selecting a row creates or resumes the conversation and sets that model, as `/agy model` does. A CLI id names model and effort together (`gemini-4-neon-high`); it is split into the session's model and thinking-level options, so both take effect instead of reporting "Value is not offered".
+
 ## [0.1.6] - 2026-12-03
 
 ### Changed

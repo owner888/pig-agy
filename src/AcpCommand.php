@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PigAgy;
+
+/** The one place the official ACP server's command line is built. */
+final class AcpCommand
+{
+    public const string SETTING = 'agy.skipPermissions';
+
+    public const string HOST_REVIEW_SETTING = 'agy.skipHostReview';
+
+    public const string STARTUP_SETTING = 'agy.skipStartupApproval';
+
+    /** @return list<string> */
+    public static function arguments(bool $skipPermissions = false): array
+    {
+        return ['acp', '--process-per-session', '--sandbox', ...($skipPermissions ? ['--dangerously-skip-permissions'] : [])];
+    }
+
+    /**
+     * The person's own setting only: a cloned project's `.pig/settings.json` must not be able to
+     * switch off the official permission prompts for their machine.
+     */
+    public static function skipPermissions(string $cwd): bool
+    {
+        return \Pig\CodingAgent\Settings::load($cwd, projectTrusted: false)->get(self::SETTING) === true;
+    }
+
+    /** The same file, the same rule: the conversation-start dialog is answered for you. */
+    public static function skipStartupApproval(string $cwd): bool
+    {
+        return \Pig\CodingAgent\Settings::load($cwd, projectTrusted: false)->get(self::STARTUP_SETTING) === true;
+    }
+
+    /** The same file, the same rule: pig's own per-call host tool dialogs are skipped. */
+    public static function skipHostReview(string $cwd): bool
+    {
+        return \Pig\CodingAgent\Settings::load($cwd, projectTrusted: false)->get(self::HOST_REVIEW_SETTING) === true;
+    }
+}

@@ -56,7 +56,7 @@ final class AcpTranscript
     {
         $prompt = Shell::sanitize($this->prompt);
         $text = $prompt . ($this->inputImages === 0 ? '' : "\n{$this->inputImages} image attachment(s)");
-        return ['phase' => 'prompt', 'prompt' => $prompt, 'text' => '', 'model' => $this->model, 'thinking' => $this->thinking, 'mode' => $this->mode, 'inputImages' => $this->inputImages,
+        return ['phase' => 'prompt', 'text' => '', 'model' => $this->model, 'thinking' => $this->thinking, 'mode' => $this->mode, 'inputImages' => $this->inputImages,
             'displayMessage' => ['role' => 'user', 'content' => [['type' => 'text', 'text' => $text]], 'replayOnly' => true]];
     }
 
@@ -72,6 +72,9 @@ final class AcpTranscript
         }
         $content[] = ['type' => 'text', 'text' => $text];
         $snapshot['displayMessage'] = ['role' => 'assistant', 'content' => $content];
+        // The turn is stored once, in the projection the transcript draws. The legacy fields
+        // stay only for records written by older versions, which have no `displayMessage`.
+        unset($snapshot['prompt'], $snapshot['text'], $snapshot['thought']);
         return $snapshot;
     }
 
@@ -200,9 +203,6 @@ final class AcpTranscript
     public function previewLines(): array
     {
         $lines = [];
-        foreach ($this->renderer === null ? array_slice($this->tools, -4) : [] as $tool) {
-            $lines[] = '[' . $tool['status'] . '] ' . $tool['source'] . ': ' . $tool['name'];
-        }
         $body = $this->text !== '' ? $this->text : $this->thought;
         foreach (array_slice(explode("\n", self::preview($body, 1800, tail: true)), -8) as $line) {
             $lines[] = mb_strimwidth($line, 0, 240, '…', 'UTF-8');
@@ -226,7 +226,8 @@ final class AcpTranscript
             if ($tool['source'] === 'agy') {
                 $name = 'agy/' . $tool['name'];
                 $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->start(new ToolExecutionStartEvent($id, $name, [])));
-                $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->finish(new ToolExecutionEndEvent($id, $name, new AgentToolResult([new TextContent('Status: ' . $status)]), $status !== 'completed')));
+                // A finished native step says nothing of its own; only an unfinished one needs a word.
+                $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->finish(new ToolExecutionEndEvent($id, $name, new AgentToolResult($status === 'completed' ? [] : [new TextContent('Status: ' . $status)]), $status !== 'completed')));
             } elseif ($pending) {
                 $result = is_array($tool['result']['content'] ?? null)
                     ? new AgentToolResult([...SessionCodec::decodeContent($tool['result']['content']), new TextContent('Status: incomplete')], $tool['result']['details'] ?? null)

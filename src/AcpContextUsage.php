@@ -27,13 +27,20 @@ final readonly class AcpContextUsage
         return new self($used, $size, (float) $amount, $currency);
     }
 
+    /** The footer's own shape for context, e.g. `1.3%/1.0M` — the same reading a model gives. */
     public function line(): string
     {
-        $line = 'ACP context: ' . number_format($this->used) . '/' . number_format($this->size) . ' (' . number_format($this->used / $this->size * 100, 1) . '%)';
+        $line = number_format($this->used / $this->size * 100, 1) . '%/' . \Pig\CodingAgent\Interactive\FooterComponent::tokens($this->size);
         if ($this->amount !== null && $this->currency !== null) {
-            $line .= ' · cumulative ' . json_encode($this->amount, JSON_THROW_ON_ERROR) . ' ' . $this->currency;
+            $line .= ' · ' . json_encode($this->amount, JSON_THROW_ON_ERROR) . ' ' . $this->currency;
         }
         return $line;
+    }
+
+    /** The same reading named, for `/agy usage` where nothing around it says what it is. */
+    public function label(): string
+    {
+        return 'ACP context: ' . number_format($this->used) . '/' . number_format($this->size) . ' (' . number_format($this->used / $this->size * 100, 1) . '%)';
     }
 
     public function toArray(): array

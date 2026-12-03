@@ -41,11 +41,12 @@ final class UsageTest extends TestCase
     {
         $usage = AcpContextUsage::fromUpdate(['used' => 1200, 'size' => 200000]);
         self::assertNotNull($usage);
-        self::assertSame('ACP context: 1,200/200,000 (0.6%)', $usage->line());
+        self::assertSame('0.6%/200k', $usage->line());
+        self::assertSame('ACP context: 1,200/200,000 (0.6%)', $usage->label());
         self::assertSame(['used' => 1200, 'size' => 200000], $usage->toArray());
         self::assertNull(AcpContextUsage::fromUpdate(['used' => 100, 'size' => 0]));
         self::assertNull(AcpContextUsage::fromUpdate(['used' => -1, 'size' => 200000]));
         $cost = AcpContextUsage::fromUpdate(['used' => 1200, 'size' => 200000, 'cost' => ['amount' => 0, 'currency' => 'USD']]);
-        self::assertSame('ACP context: 1,200/200,000 (0.6%) · cumulative 0 USD', $cost->line());
+        self::assertSame('0.6%/200k · 0 USD', $cost->line());
     }
 }

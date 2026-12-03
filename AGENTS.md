@@ -20,8 +20,15 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
 - Linked deletion runs only after pig's own deletion authorization, for full ACP UUIDs whose
   saved owner is the exact target pig session. Never run a broad conversation cleanup.
 - An MCP catalog is not authorization: check the current allowed tools on every invocation.
-  Never execute a native agy tool again in pig. ACP permission requests always require an operator;
-  local host grants must be explicit and scoped, or match an approved one-time ACP request exactly.
+  Never execute a native agy tool again in pig. ACP permission requests always require an operator
+  and only the options the server offered are returned. Local host grants must be explicit and
+  scoped: an exact one-time ACP approval, or a conversation-scoped grant the person selected
+  through the server's always option or the host dialog. Never grant automatically. The
+  person's own `agy.skipPermissions` setting only passes the CLI's official
+  `--dangerously-skip-permissions`; it is read from the global file, never a project's. The same
+  applies to `agy.skipHostReview`, which skips pig's per-call host dialog for one conversation,
+  and to `agy.skipStartupApproval`, which answers the conversation-start dialog after saying the
+  same scope in the transcript.
 - Local bridge connections must be session-scoped, authenticated and closed with the session.
 - No personal paths, credentials or account identities in source, tests, or logs.
 - Automated tests use synthetic subprocesses and tools, never a real account. Live diagnostics

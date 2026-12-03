@@ -97,11 +97,11 @@ final class AcpInputRouter
     public function guardPigRun(ExtensionContext $ctx): bool
     {
         $this->sync($ctx);
-        if (!$this->owned) {
+        if (!$this->isActive()) {
             return false;
         }
         $ctx->abort();
-        $ctx->ui->notify('This session belongs to Antigravity; ordinary pig model turns are disabled.', 'warning');
+        $ctx->ui->notify($this->owned ? 'This session belongs to Antigravity; ordinary pig model turns are disabled.' : 'agy is selected; use /agy off before starting an ordinary pig model turn.', 'warning');
         return true;
     }
 
@@ -113,12 +113,9 @@ final class AcpInputRouter
             return InputEventResult::continue();
         }
         if (!in_array($event->source, ['interactive', 'rpc'], true) || str_starts_with(ltrim($event->text), '/')) {
-            if (!$this->owned) {
-                return InputEventResult::continue();
-            }
-            // Built-in/extension slash commands have already had their chance. Remaining
-            // slash prompts and background input must not accidentally start a pig model.
-            $ctx->ui->notify('This Antigravity session does not send pig model prompts. Use /new for an ordinary session.', 'warning');
+            // Built-in/extension slash commands have already had their chance. Neither an
+            // owned session nor a selected route awaiting ACP setup may start a pig model.
+            $ctx->ui->notify($this->owned ? 'This Antigravity session does not send pig model prompts. Use /new for an ordinary session.' : 'agy is selected; use /agy off before sending ordinary pig model prompts.', 'warning');
             return InputEventResult::handled();
         }
         if (!$this->enabled) {

@@ -12,6 +12,8 @@ $executionMode = 'default';
 $statePath = $argv[1] ?? null;
 $fixtureCwd = null;
 $fixtureContext = '';
+/** @var array<string, true> tools this fixture server was told to always allow */
+$persistentAllow = [];
 function appendedContext(array $params): string
 {
     if (isset($params['systemPrompt'])) {
@@ -120,6 +122,9 @@ while (($line = fgets(STDIN)) !== false) {
             reply(['id' => $msg['id'], 'result' => ['sessionId' => 'fixture-session', 'configOptions' => configOptions($model, $thinking, $executionMode)]]);
             break;
         case 'session/set_config_option':
+            if (($argv[2] ?? null) === '--close-on-config') {
+                exit(0);
+            }
             $params = $msg['params'];
             $valid = false;
             foreach (configOptions($model, $thinking, $executionMode) as $option) {
@@ -222,13 +227,26 @@ while (($line = fgets(STDIN)) !== false) {
                     $approved = true;
                     if (!in_array($mode, ['read-no-acp', 'read-outside', 'read-symlink', 'read-blocked', 'codemode-no-acp', 'codemode-blocked', 'skill-no-acp'], true)) {
                         $declared = $mode === 'read-mismatch' ? ['path' => 'sample.txt'] : $args;
-                        reply(['id' => 'agent-permission', 'method' => 'session/request_permission', 'params' => [
-                            'sessionId' => 'fixture-session',
-                            'toolCall' => ['toolCallId' => 'fixture-call', 'title' => 'Run mcp_pig-tools_' . $name, 'kind' => 'other', 'rawInput' => [...$declared, 'toolSummary' => 'Fixture display only']],
-                            'options' => [['optionId' => 'allow-once', 'kind' => 'allow_once'], ['optionId' => 'reject-once', 'kind' => 'reject_once']],
-                        ]]);
-                        $decision = json_decode(fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
-                        $approved = ($decision['id'] ?? null) === 'agent-permission' && ($decision['result']['outcome']['optionId'] ?? null) === 'allow-once';
+                        if (isset($persistentAllow[$name])) {
+                            // The server itself remembers "always": no second request.
+                            $approved = true;
+                        } else {
+                            reply(['id' => 'agent-permission', 'method' => 'session/request_permission', 'params' => [
+                                'sessionId' => 'fixture-session',
+                                'toolCall' => ['toolCallId' => 'fixture-call', 'title' => 'Run mcp_pig-tools_' . $name, 'kind' => 'other', 'rawInput' => [...$declared, 'toolSummary' => 'Fixture display only']],
+                                'options' => [
+                                    ['optionId' => 'allow-once', 'kind' => 'allow_once'],
+                                    ['optionId' => 'allow-always', 'kind' => 'allow_always'],
+                                    ['optionId' => 'reject-once', 'kind' => 'reject_once'],
+                                ],
+                            ]]);
+                            $decision = json_decode(fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
+                            $choice = ($decision['id'] ?? null) === 'agent-permission' ? ($decision['result']['outcome']['optionId'] ?? null) : null;
+                            $approved = in_array($choice, ['allow-once', 'allow-always'], true);
+                            if ($choice === 'allow-always') {
+                                $persistentAllow[$name] = true;
+                            }
+                        }
                     }
                     if (!$approved) {
                         $text = 'ACP permission denied';

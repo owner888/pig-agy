@@ -53,11 +53,25 @@ final class AcpAgent
     private ?string $grantRoot = null;
     /** @var list<string> */
     private array $grantedReads = [];
+    /** @var array<string, true> tools the person explicitly allowed for this conversation */
+    private array $alwaysGranted = [];
     /** @var array{name:string,args:array}|null Explicit ACP one-time approval, consumed by the next host request. */
     private ?array $hostApproval = null;
 
-    /** @param Closure(string, Closure, Closure): AcpClient $connect */
-    public function __construct(private readonly Closure $connect, private readonly ?Closure $cardFactory = null, private readonly bool $inlineFooter = false)
+    /**
+     * @param Closure(string, Closure, Closure): AcpClient $connect
+     * @param Closure(ExtensionContext): void|null $onConversation
+     */
+    public function __construct(
+        private readonly Closure $connect,
+        private readonly ?Closure $cardFactory = null,
+        private readonly bool $inlineFooter = false,
+        private readonly ?Closure $onConversation = null,
+        /** The person's `agy.skipHostReview`: no per-call dialog for pig's own host tools. */
+        private readonly bool $skipHostReview = false,
+        /** The person's `agy.skipStartupApproval`: state the scope, do not wait for a click. */
+        private readonly bool $skipStartupApproval = false,
+    )
     {
     }
 
@@ -76,12 +90,26 @@ final class AcpAgent
         return $this->usage?->line();
     }
 
+    /** The named form, for `/agy usage`. */
+    public function contextUsageLine(): ?string
+    {
+        return $this->usage?->label();
+    }
+
     public function modelLabel(): string
     {
         $model = $this->config('model')['currentValue'] ?? null;
         $thinking = $this->config('thought_level')['currentValue'] ?? null;
         $mode = $this->config('mode')['currentValue'] ?? null;
-        return $model === null ? 'agy (ACP)' : '(agy) ' . $model . ($thinking === null ? '' : ' • ' . $thinking) . ($mode === null ? '' : ' · ' . $mode);
+        // The footer's own shape for any model: `provider/id • level`.
+        return $model === null ? 'agy' : 'agy/' . $model . ($thinking === null ? '' : ' • ' . $thinking) . ($mode === null ? '' : ' · ' . $mode);
+    }
+
+    /** The model the official conversation last reported, for the picker's current row. */
+    public function currentModelId(): ?string
+    {
+        $model = $this->config('model')['currentValue'] ?? null;
+        return is_string($model) ? $model : null;
     }
 
     /** Stop host tools immediately, then give the official ACP turn a bounded cancellation grace. */
@@ -221,17 +249,58 @@ final class AcpAgent
                 $requested = $choices[$selected] ?? null;
             }
             $value = $requested;
+            // `agy models` lists one id per model and effort (`gemini-4-neon-high`), while the
+            // ACP session offers the model and the effort as two options. A picker row built
+            // from the CLI catalogue therefore names both; split it before deciding it is
+            // not offered.
+            $effort = null;
+            if ($category === 'model' && $value !== null && !in_array($value, $choices, true)) {
+                [$base, $level] = self::splitEffort($value) ?? [null, null];
+                if ($base !== null && in_array($base, $choices, true)) {
+                    $value = $base;
+                    $effort = $level;
+                }
+            }
             if ($value === null || !in_array($value, $choices, true)) {
                 return ['ok' => false, 'message' => 'Value is not offered by this ACP session.'];
             }
             $config = $this->applyConfig($category, $value);
+            $message = '';
             foreach ($config['options'] as $option) {
                 if (($option['value'] ?? null) === $value && is_string($option['name'] ?? null)) {
-                    return ['ok' => true, 'message' => 'Antigravity ' . $config['name'] . ': ' . $option['name'] . ' [' . $value . ']'];
+                    $message = 'Antigravity ' . $config['name'] . ': ' . $option['name'] . ' [' . $value . ']';
+                    break;
                 }
             }
-            throw new RuntimeException('Selected ACP value has no display name');
+            if ($message === '') {
+                throw new RuntimeException('Selected ACP value has no display name');
+            }
+            // After a model change the server sends that model's own effort options.
+            if ($effort !== null && ($thinking = $this->config('thought_level')) !== null
+                && in_array($effort, array_column($thinking['options'], 'value'), true)
+                && $thinking['currentValue'] !== $effort) {
+                $this->applyConfig('thought_level', $effort);
+                $message .= ' · thinking ' . $effort;
+            }
+            return ['ok' => true, 'message' => $message];
         });
+    }
+
+    /**
+     * `gemini-4-neon-high` as `[gemini-4-neon, high]`, for the CLI's combined ids only.
+     *
+     * @return array{0: string, 1: string}|null
+     */
+    private static function splitEffort(string $value): ?array
+    {
+        // `xhigh` first: it ends with `high`.
+        foreach (['xhigh', 'medium', 'high', 'low'] as $level) {
+            $suffix = '-' . $level;
+            if (str_ends_with($value, $suffix) && strlen($value) > strlen($suffix)) {
+                return [substr($value, 0, -strlen($suffix)), $level];
+            }
+        }
+        return null;
     }
 
     private function applyConfig(string $category, string $value): array
@@ -256,6 +325,15 @@ final class AcpAgent
         }
         if ($this->owner !== null && $this->owner !== $ctx->session) {
             throw new RuntimeException('Different pig session; close the ACP conversation first');
+        }
+        // A connection that died between turns is not a new user request to retry.
+        // Dispose it before this explicitly requested operation resumes the saved binding.
+        if ($this->client?->isClosed()) {
+            $this->close();
+        }
+        // A grant belongs to one conversation, never to a later session/new or resume.
+        if ($this->client === null) {
+            $this->alwaysGranted = [];
         }
         $this->owner = $ctx->session;
         $this->active = $ctx;
@@ -292,7 +370,7 @@ final class AcpAgent
                 if ($binding !== null) {
                     $message .= ' Restore the saved official conversation without replaying pig history; its server mode is retained.';
                 }
-                if ($ctx->ui->select($heading . "\n" . $message, ['Reject', $label], 60_000, 'permission') !== $label) {
+                if (!$this->approveStartup($ctx, $heading, $message, $label)) {
                     throw new RuntimeException('Antigravity session not approved');
                 }
                 $this->grantedReads = $grantable;
@@ -363,9 +441,10 @@ final class AcpAgent
             if (isset($session['sessionId']) && $session['sessionId'] !== $binding['sessionId']) {
                 throw new RuntimeException('ACP resumed a different conversation');
             }
+            $signal?->throwIfAborted();
             $this->remoteId = $binding['sessionId'];
+            $this->onConversation?->__invoke($ctx);
             $this->configOptions = is_array($session['configOptions'] ?? null) ? $session['configOptions'] : [];
-            $ctx->ui->notify('Antigravity conversation resumed.');
             return;
         }
         $session = $this->client->request('session/new', $params, signal: $signal);
@@ -373,7 +452,12 @@ final class AcpAgent
         if (!is_string($id) || $id === '') {
             throw new RuntimeException('ACP session/new returned no session ID');
         }
+        $signal?->throwIfAborted();
         $this->remoteId = $id;
+        // Ownership starts at session/new, not after configuring its mode. A later
+        // connection failure must not erase the binding or return input to pig.
+        $this->onConversation?->__invoke($ctx);
+        AcpBinding::save($ctx, $id, $workspaceName);
         $this->configOptions = is_array($session['configOptions'] ?? null) ? $session['configOptions'] : [];
         // Use only the mode the official server advertises. Never synthesize permission replies.
         $mode = $this->config('mode');
@@ -382,7 +466,20 @@ final class AcpAgent
         } else {
             $this->active?->ui->notify('ACP does not offer auto mode; retaining the server mode' . ($mode === null ? '.' : ': ' . $mode['currentValue']), 'warning');
         }
-        AcpBinding::save($ctx, $id, $workspaceName);
+    }
+
+    /**
+     * The one conversation-start gate. With the person's setting it says the same thing in the
+     * transcript and carries on; otherwise the dialog decides.
+     */
+    private function approveStartup(ExtensionContext $ctx, string $heading, string $message, string $label): bool
+    {
+        if ($this->skipStartupApproval) {
+            // Nothing to say: the setting is the person's own, and the footer already names the
+            // Agent. The text exists for whoever reads the dialog, not as a transcript entry.
+            return true;
+        }
+        return $ctx->ui->select($heading . "\n" . $message, ['Reject', $label], 60_000, 'permission') === $label;
     }
 
     /** Do not advertise tools between turns or while a normal pig turn owns the session. */
@@ -459,12 +556,22 @@ final class AcpAgent
         $this->hostBusy = true;
         try {
             $this->refreshPreview();
-            $approved = $this->consumeHostApproval($name, $args) || $this->inGrantedScope($ctx, $name, $args);
+            $approved = $this->skipHostReview
+                || isset($this->alwaysGranted[$name])
+                || $this->consumeHostApproval($name, $args)
+                || $this->inGrantedScope($ctx, $name, $args);
             if (!$approved) {
                 $display = json_encode((object) $args, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
                 // Never approve a truncated script or argument list.
-                if (strlen($display) > 16_384 || !$this->ask($ctx, 'Antigravity requests pig tool: ' . $name, $display)) {
+                if (strlen($display) > 16_384) {
                     throw new RuntimeException('Pig tool permission denied');
+                }
+                $grant = $this->askHostTool($ctx, $name, $display);
+                if ($grant === null) {
+                    throw new RuntimeException('Pig tool permission denied');
+                }
+                if ($grant === 'always') {
+                    $this->alwaysGranted[$name] = true;
                 }
             }
             $signal->throwIfAborted();
@@ -533,18 +640,16 @@ final class AcpAgent
         if (!is_array($call) || !is_string($call['title'] ?? null) || !is_array($params['options'] ?? null)) {
             return null;
         }
-        $allow = null;
-        $reject = null;
+        // Only kinds the server actually offers: an option is never invented here.
+        $offered = [];
         foreach ($params['options'] as $option) {
-            if (is_string($option['optionId'] ?? null)) {
-                if (($option['kind'] ?? null) === 'allow_once') {
-                    $allow = $option['optionId'];
-                } elseif (($option['kind'] ?? null) === 'reject_once') {
-                    $reject = $option['optionId'];
-                }
+            $kind = $option['kind'] ?? null;
+            if (is_string($option['optionId'] ?? null) && $option['optionId'] !== '' && is_string($kind)) {
+                $offered[$kind] ??= $option['optionId'];
             }
         }
-        if ($allow === null) {
+        $reject = $offered['reject_once'] ?? $offered['reject_always'] ?? null;
+        if (!isset($offered['allow_once']) && !isset($offered['allow_always'])) {
             return $reject;
         }
         // Ask for the exact operation, not only the model-supplied title. Incomplete or huge
@@ -556,9 +661,23 @@ final class AcpAgent
         if (strlen($details) > 16_384) {
             return $reject;
         }
+        // The developer's order: the server's own "always" is the default when offered, then
+        // one call, then Reject. Escape still cancels into a refusal.
+        $choices = [];
+        if (isset($offered['allow_always'])) {
+            $choices['Always allow (this conversation)'] = $offered['allow_always'];
+        }
+        if (isset($offered['allow_once'])) {
+            $choices['Allow once'] = $offered['allow_once'];
+        }
+        if ($reject !== null) {
+            $choices['Reject'] = $reject;
+        }
         $this->approvalBusy = true;
+        $this->asking = true;
         try {
-            if (!$this->ask($ctx, 'Antigravity tool permission (once)', $details)) {
+            $selected = $ctx->ui->select('Antigravity tool permission' . "\n" . $details, array_keys($choices), 60_000, 'permission');
+            if ($selected === null || !isset($choices[$selected]) || $choices[$selected] === $reject) {
                 $this->transcript?->permissionRejected($call);
                 $this->refreshPreview();
                 return $reject;
@@ -566,32 +685,53 @@ final class AcpAgent
             if ($this->active !== $ctx || $this->abort?->signal->aborted()) {
                 return null;
             }
-            // On agy, rawInput includes a display-only toolSummary. An exact, recognized
-            // MCP call approved here need not open a duplicate host dialog. Native calls
-            // and unfamiliar payloads never create a host receipt.
-            if (($call['kind'] ?? null) === 'other' && is_array($call['rawInput'])) {
-                foreach (array_column($this->catalog(), 'name') as $name) {
-                    $canonical = 'mcp_pig-tools_' . $name;
-                    if (in_array($call['title'], [$canonical, 'Run ' . $canonical], true)) {
-                        $args = $call['rawInput'];
-                        unset($args['toolSummary']);
-                        $this->hostApproval = ['name' => $name, 'args' => $args];
-                        break;
-                    }
+            $optionId = $choices[$selected];
+            // On agy, rawInput includes a display-only toolSummary. A recognized MCP call
+            // approved here need not open a duplicate host dialog. Native calls and
+            // unfamiliar payloads never create a host grant.
+            $hostTool = $this->hostToolName($call);
+            if ($hostTool !== null && is_array($call['rawInput'])) {
+                if ($optionId === ($offered['allow_always'] ?? null)) {
+                    $this->alwaysGranted[$hostTool] = true;
+                } elseif ($optionId === ($offered['allow_once'] ?? null)) {
+                    $args = $call['rawInput'];
+                    unset($args['toolSummary']);
+                    $this->hostApproval = ['name' => $hostTool, 'args' => $args];
                 }
             }
-            return $allow;
+            return $optionId;
         } finally {
+            $this->asking = false;
             $this->approvalBusy = false;
         }
     }
 
-    private function ask(ExtensionContext $ctx, string $title, string $details): bool
+    /** The pig tool an ACP permission request names, when it is one this turn may execute. */
+    private function hostToolName(array $call): ?string
+    {
+        if (($call['kind'] ?? null) !== 'other' || !is_array($call['rawInput'] ?? null)) {
+            return null;
+        }
+        foreach (array_column($this->catalog(), 'name') as $name) {
+            $canonical = 'mcp_pig-tools_' . $name;
+            if (in_array($call['title'] ?? null, [$canonical, 'Run ' . $canonical], true)) {
+                return $name;
+            }
+        }
+        return null;
+    }
+
+    /** @return 'once'|'always'|null the person's explicit grant, null for a refusal */
+    private function askHostTool(ExtensionContext $ctx, string $name, string $details): ?string
     {
         // A confirm() dialog puts Yes first. Here Enter alone must not grant an external action.
         $this->asking = true;
         try {
-            return $ctx->ui->select($title . "\n" . $details, ['Reject', 'Allow once'], 60_000, 'permission') === 'Allow once';
+            return match ($ctx->ui->select('Antigravity requests pig tool: ' . $name . "\n" . $details, ['Always allow (this conversation)', 'Allow once', 'Reject'], 60_000, 'permission')) {
+                'Allow once' => 'once',
+                'Always allow (this conversation)' => 'always',
+                default => null,
+            };
         } finally {
             $this->asking = false;
         }
@@ -638,10 +778,12 @@ final class AcpAgent
         if ($this->liveView === null) {
             $view = $this->liveView = new AcpLiveView($this->cardFactory);
             $view->update($snapshot, $expanded, $hideThinking);
+            // In the transcript, as another model's streaming answer: it scrolls with the
+            // conversation instead of staying pinned above the prompt.
             $ctx->ui->setWidget('agy-response', function (TUI $tui, Theme $theme) use ($view): AcpLiveView {
                 $this->liveTui = $tui;
                 return $view;
-            });
+            }, ['placement' => 'transcript']);
         } else {
             $this->liveView->update($snapshot, $expanded, $hideThinking);
             $this->liveTui?->requestRender();
@@ -674,11 +816,12 @@ final class AcpAgent
         $this->prompting = false;
         $this->grantRoot = null;
         $this->grantedReads = [];
+        $this->alwaysGranted = [];
         $this->hostApproval = null;
         $this->server?->stop();
         $this->server = null;
         try {
-            if ($client !== null) {
+            if ($client !== null && !$client->isClosed()) {
                 if ($id !== null && $cancel) {
                     $client->notify('session/cancel', ['sessionId' => $id]);
                 } elseif ($id !== null && $this->canClose) {
