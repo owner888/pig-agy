@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Pig\CodingAgent\Extensions\Events\InputEvent;
 use Pig\CodingAgent\Extensions\ExtensionApi;
+use Pig\CodingAgent\Extensions\ExtensionCommandContext;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\ExternalAgentChoice;
 use Pig\CodingAgent\Extensions\Results\InputEventResult;
@@ -20,6 +21,7 @@ use PigAgy\AcpDeletion;
 use PigAgy\AcpHandoff;
 use PigAgy\AcpInputRouter;
 use PigAgy\AcpModels;
+use PigAgy\AcpProjectContext;
 use PigAgy\AcpTranscript;
 use PigAgy\AcpTranscriptRenderer;
 use PigAgy\AgyUsage;
@@ -35,6 +37,7 @@ require_once __DIR__ . '/../src/AcpLiveView.php';
 require_once __DIR__ . '/../src/AcpBinding.php';
 require_once __DIR__ . '/../src/AcpDeletion.php';
 require_once __DIR__ . '/../src/AcpSessionConfig.php';
+require_once __DIR__ . '/../src/AcpProjectContext.php';
 require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
 require_once __DIR__ . '/../src/AcpHandoff.php';
@@ -158,6 +161,26 @@ return static function (ExtensionApi $pig): void {
             $ctx->ui->notify($cancelled ? 'Antigravity cancellation requested.' : 'No active Antigravity turn or handoff.');
             return;
         }
+        if (in_array($args, ['context', 'context clear', 'skills'], true)) {
+            if (!$ctx instanceof ExtensionCommandContext) {
+                $ctx->ui->notify('Project context review requires a user-entered command.', 'warning');
+                return;
+            }
+            try {
+                if ($args === 'context clear') {
+                    $agent->clearProjectContext();
+                    $ctx->ui->notify('Queued project context cleared.');
+                } elseif ($args === 'skills') {
+                    $metadata = AcpProjectContext::skillMetadata($ctx);
+                    $ctx->ui->notify($metadata === '' ? 'No visible skill descriptions.' : $metadata);
+                } else {
+                    $agent->reviewProjectContext($ctx);
+                }
+            } catch (Throwable $error) {
+                $ctx->ui->notify('Project context: ' . $error->getMessage(), 'warning');
+            }
+            return;
+        }
         if ($args === 'handoff') {
             if ($router->isOwned()) {
                 $ctx->ui->notify('This session already belongs to Antigravity; hand off from an ordinary pig session instead.', 'warning');
@@ -238,7 +261,7 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | cancel | model [id] | thinking [level] | usage | close | doctor [session]');
+            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | context [clear] | skills | cancel | model [id] | thinking [level] | usage | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';

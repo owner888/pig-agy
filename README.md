@@ -12,7 +12,7 @@ This checkout requires the current pig extension API, including the read-only se
 - Select the official Agent's model and thinking level in `/model`, the Web picker, or `/agy` commands.
 - Stream replies and display-only native events, retain local display history, cancel, and resume the same saved conversation.
 - The official Agent runs with its sandbox. Pig does not change its native permission mode. Every ACP permission request presented by this integration is reviewed individually, with rejection as the first choice; cancellation or incomplete details are denied.
-- **Pig host tools, the MCP bridge, project-rule append and on-demand Skills are not available in this migration.** No pig tool catalog, project files, system prompt or history are automatically sent to the external Agent. The startup dialog explicitly states these limits. Historical tool cards are still rendered from saved display records without executing them.
+- **Pig host tools, the MCP bridge and on-demand Skill file reads are not available in this migration.** No pig tool catalog, project files, system prompt or history are automatically sent to the external Agent. Optional project context is reviewed and explicitly approved before the next connection. Historical tool cards are still rendered from saved display records without executing them.
 
 This is a development migration, not a tagged release. The retired host-path fixtures remain in the repository for reference; they are not the active native regression suite.
 
@@ -55,6 +55,12 @@ Press the normal interrupt key (Esc by default) or the Web Stop control to cance
 
 Deleting an owned session through pig's normal session deletion flow also invokes the existing linked cleanup handler. It validates the exact owning session and saved remote IDs before cleanup; failure retains the local session for retry. External deletion can be permanent even if the local JSONL goes to trash. No live deletion is performed by the tests.
 
+## Reviewed project context
+
+Before opening an ACP connection, `/agy context` drafts only the already-loaded rules in the trusted project's directory (or its git root). Global rules, unrelated ancestors and over-budget data are excluded. Review or edit the exact text, then explicitly approve it; the next approved startup appends that text only if the official Agent advertises the append capability. Unsupported append stops startup without sending the text. The queued review is scoped to the current pig session, lives in memory, is consumed on connection and cleared by `/agy context clear`, close, reload or session replacement.
+
+`/agy skills` lists the visible skill names and descriptions locally. It does not read Skill files or send them to the Agent. You can include relevant text manually in the reviewed context if needed.
+
 ## Handoff
 
 In an ordinary pig conversation, `/agy handoff` asks the selected pig model to produce a concise task summary from the current effective conversation. Review and edit the draft, then explicitly approve sending the reviewed text. Cancelling sends nothing to ACP. It is not a replay of the system prompt or transcript.
@@ -70,9 +76,9 @@ In an ordinary pig conversation, `/agy handoff` asks the selected pig model to p
 With the pig checkout and its development dependencies next to this directory:
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/NativeAgentTest.php tests/InputRouterTest.php tests/HandoffTest.php tests/DeletionTest.php tests/TranscriptTest.php tests/ModelsTest.php tests/UsageTest.php tests/CommandTest.php tests/CancellationTest.php tests/ResumeTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/NativeAgentTest.php tests/InputRouterTest.php tests/HandoffTest.php tests/DeletionTest.php tests/TranscriptTest.php tests/ModelsTest.php tests/UsageTest.php tests/CommandTest.php tests/CancellationTest.php tests/ResumeTest.php tests/ProjectContextTest.php
 ```
 
-Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture rejects any host catalog or appended project context, validates the temporary workspace and session identity, and tests model/thinking selection, display records, explicit permission rejection, cancellation and resume. No real account, model or CLI is used.
+Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture rejects host catalogs and unexpected context, validates the temporary workspace and session identity, and tests model/thinking selection, display records, explicit permission rejection, cancellation, resume and reviewed-context approval/refusal. No real account, model or CLI is used.
 
-`AgentModeTest`, `BridgeTest`, `ProjectContextTest`, the former host fixture and manual host probe cover the previous host-tool feature; that feature is not wired into the migrated extension and those are not part of this suite.
+`AgentModeTest`, `BridgeTest`, the former host fixture and manual host probe cover the previous host-tool feature; that feature is not wired into the migrated extension and those are not part of this suite.

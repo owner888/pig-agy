@@ -12,7 +12,7 @@
 - 通过 `/model`、Web 模型选择器和 `/agy` 命令选择官方 Agent 的模型和思考等级。
 - 流式显示回复及仅用于展示的原生事件，保留本地展示历史，支持取消及恢复同一会话。
 - 官方 Agent 保持自身沙箱。pig 不修改其原生权限模式。本集成逐个展示 ACP 权限请求，默认选项为拒绝；取消或参数不完整时拒绝。
-- **本次迁移暂不支持 pig 宿主工具、MCP 桥、项目规则注入和按需读取 Skill。** 不会自动将 pig 的工具目录、项目文件、系统提示词或历史发给外部 Agent。启动确认明确说明这些限制。历史工具卡片仍从已保存的展示记录渲染，不会重复执行工具。
+- **本次迁移暂不支持 pig 宿主工具、MCP 桥和按需读取 Skill 文件。** 不会自动将 pig 的工具目录、项目文件、系统提示词或历史发给外部 Agent。可选项目上下文须在下一次连接前审核并明确确认。历史工具卡片仍从已保存的展示记录渲染，不会重复执行工具。
 
 这是开发中的迁移版本，尚未打 Tag 发布。此前宿主路径的测试夹具仍保留用于参考，不属于当前原生会话回归测试集合。
 
@@ -55,6 +55,12 @@ pig --extension ./extensions/pig-agy.php
 
 通过 pig 的正常会话删除流程删除专属会话时，会调用现有关联清理处理器。仅校验确切所属会话及保存的远端 ID 后清理，失败则保留本地会话以便重试。即使本地 JSONL 进入废纸篓，外部删除也可能永久生效。测试不执行真实删除。
 
+## 审核项目上下文
+
+打开 ACP 连接前，使用 `/agy context` 生成草稿，仅包含已加载的可信项目规则（项目目录或其 Git 根目录内）。全局规则、无关祖先目录和超预算内容均被排除。审核或编辑确切文本，再明确批准；下一次确认启动时，仅在官方 Agent 公布追加能力的情况下追加该文本。若不支持追加，则在发送文本前拒绝启动。审核内容只在当前 pig 会话的内存中保存，连接后消耗；`/agy context clear`、关闭、重载或会话替换都会清除它。
+
+`/agy skills` 在本地列出可见 Skill 的名称及简介，不读取文件，也不发送给 Agent。需要时可手动把相关内容加入审核草稿。
+
 ## 任务交接
 
 在普通 pig 会话中，`/agy handoff` 让当前选择的 pig 模型根据有效对话生成简明任务总结。先审核、编辑草稿，再明确确认发送审核后的内容；取消不会向 ACP 发送消息。这不是系统提示词或历史记录的重放。
@@ -70,9 +76,9 @@ pig --extension ./extensions/pig-agy.php
 相邻目录的 pig 工作区安装开发依赖后执行：
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/NativeAgentTest.php tests/InputRouterTest.php tests/HandoffTest.php tests/DeletionTest.php tests/TranscriptTest.php tests/ModelsTest.php tests/UsageTest.php tests/CommandTest.php tests/CancellationTest.php tests/ResumeTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/NativeAgentTest.php tests/InputRouterTest.php tests/HandoffTest.php tests/DeletionTest.php tests/TranscriptTest.php tests/ModelsTest.php tests/UsageTest.php tests/CommandTest.php tests/CancellationTest.php tests/ResumeTest.php tests/ProjectContextTest.php
 ```
 
-若 pig 工作区在其他位置，可设置 `PIG_DIR`。原生夹具拒绝任何宿主工具目录或追加的项目上下文，验证临时工作区和会话身份，并测试模型和思考等级选择、展示记录、明确拒绝权限请求、取消和恢复。不使用真实账号、模型或 CLI。
+若 pig 工作区在其他位置，可设置 `PIG_DIR`。原生夹具拒绝宿主工具目录和非预期上下文，验证临时工作区和会话身份，并测试模型和思考等级选择、展示记录、明确拒绝权限请求、取消、恢复及审核上下文的批准与拒绝。不使用真实账号、模型或 CLI。
 
-`AgentModeTest`、`BridgeTest`、`ProjectContextTest`、此前宿主夹具和手动宿主探测属于原有宿主工具功能；当前迁移的扩展未接入该功能，这些不属于本测试集合。
+`AgentModeTest`、`BridgeTest`、此前宿主夹具和手动宿主探测属于原有宿主工具功能；当前迁移的扩展未接入该功能，这些不属于本测试集合。

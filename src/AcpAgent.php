@@ -10,6 +10,7 @@ use Pig\Async\AbortController;
 use Pig\Async\Async;
 use Pig\Async\Loop;
 use Pig\CodingAgent\Extensions\ExtensionApi;
+use Pig\CodingAgent\Extensions\ExtensionCommandContext;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Theme\Theme;
 use Pig\Tui\Keybindings as TuiKeybindings;
@@ -41,6 +42,9 @@ final class AcpAgent
     private ?AcpLiveView $liveView = null;
     private ?TUI $liveTui = null;
 
+    /** @var array{sessionId:string,text:string}|null explicitly reviewed, for the next connection only */
+    private ?array $reviewedContext = null;
+
     /**
      * @param Closure(string, Closure, Closure): AcpClient $connect
      * @param Closure(ExtensionContext): void|null $onConversation
@@ -52,6 +56,44 @@ final class AcpAgent
         private readonly ?Closure $onConversation = null,
     )
     {
+    }
+
+    /** Review the loaded project rules locally; nothing is sent until a later approved connection. */
+    public function reviewProjectContext(ExtensionCommandContext $ctx): void
+    {
+        if (!$ctx->hasUi || $ctx->sessionManager === null || !$ctx->isProjectTrusted() || !$ctx->isIdle() || $this->pig->isIncognito() || $this->active !== null || $this->client !== null) {
+            throw new RuntimeException('Review project context in an idle, trusted stored session before opening ACP.');
+        }
+        $this->reviewedContext = null;
+        $draft = AcpProjectContext::rules($ctx);
+        if ($draft['text'] === '') {
+            $ctx->ui->notify('No eligible loaded project rules to review.', 'info');
+            return;
+        }
+        if ($draft['omitted'] !== []) {
+            $ctx->ui->notify(count($draft['omitted']) . ' project rule file(s) omitted from the bounded draft.', 'info');
+        }
+        $reviewed = $ctx->ui->editor('Review project text for the next ACP connection', $draft['text']);
+        if ($reviewed === null) {
+            return;
+        }
+        $text = AcpProjectContext::validateReviewed($reviewed);
+        $choice = $ctx->ui->select('Use this reviewed text as additional official ACP context? Nothing else will be shared.', ['Cancel', 'Use reviewed project context'], 60_000, 'permission');
+        if ($choice !== 'Use reviewed project context') {
+            return;
+        }
+        // The review can suspend; reject a stale command context before retaining its data.
+        $ctx->getSystemPromptOptions();
+        if ($this->pig->isIncognito() || !$ctx->isIdle() || $this->active !== null || $this->client !== null) {
+            throw new RuntimeException('The session changed during project context review.');
+        }
+        $this->reviewedContext = ['sessionId' => $ctx->sessionManager->getSessionId(), 'text' => $text];
+        $ctx->ui->notify('Reviewed project context queued for the next approved ACP connection.');
+    }
+
+    public function clearProjectContext(): void
+    {
+        $this->reviewedContext = null;
     }
 
     public function isBusy(): bool
@@ -343,8 +385,15 @@ final class AcpAgent
             $ctx->signal?->throwIfAborted();
             if ($this->client === null) {
                 $binding = AcpBinding::load($ctx);
+                $reviewed = $this->reviewedContext;
+                if ($reviewed !== null && $reviewed['sessionId'] !== $ctx->sessionManager->getSessionId()) {
+                    throw new RuntimeException('Reviewed project context belongs to a different session.');
+                }
                 $heading = $binding === null ? 'Start Antigravity ACP?' : 'Resume Antigravity ACP?';
-                $message = 'This pig session belongs to Antigravity once the ACP conversation is created; use /new for ordinary pig. Antigravity uses its own native permissions in a temporary workspace. Pig host tools, project context and skills are not shared. Native actions do not pass pig hooks; ACP permission requests remain interactive.';
+                $message = 'This pig session belongs to Antigravity once the ACP conversation is created; use /new for ordinary pig. Antigravity uses its own native permissions in a temporary workspace. Pig host tools, project context and skills are not shared automatically. Native actions do not pass pig hooks; ACP permission requests remain interactive.';
+                if ($reviewed !== null) {
+                    $message .= ' The explicitly reviewed project text will be appended if the Agent advertises that capability.';
+                }
                 if ($binding !== null) {
                     $message .= ' Restore the saved official conversation without replaying pig history; its server mode is retained.';
                 }
@@ -352,7 +401,8 @@ final class AcpAgent
                     throw new RuntimeException('Antigravity session not approved');
                 }
                 $controller->signal->throwIfAborted();
-                $this->start($ctx, $binding);
+                $this->start($ctx, $binding, $reviewed['text'] ?? null);
+                $this->reviewedContext = null;
             }
             return $run();
         } catch (Throwable $error) {
@@ -384,7 +434,7 @@ final class AcpAgent
         }
     }
 
-    private function start(ExtensionContext $ctx, ?array $binding): void
+    private function start(ExtensionContext $ctx, ?array $binding, ?string $reviewedContext): void
     {
         $workspaceName = $binding['workspace'] ?? 'pig-agy-session-' . bin2hex(random_bytes(8));
         $workspace = $this->workspace = AcpBinding::workspace($workspaceName);
@@ -394,8 +444,12 @@ final class AcpAgent
         $caps = $init['agentCapabilities'] ?? [];
         $this->canClose = isset($caps['sessionCapabilities']['close']);
         $this->supportsImages = ($caps['promptCapabilities']['image'] ?? false) === true;
-        // No host tools or project data leave pig on this path.
-        $params = ['cwd' => $workspace, 'mcpServers' => []];
+        $append = $reviewedContext === null ? [] : AcpProjectContext::appendParams($caps, $reviewedContext);
+        if ($reviewedContext !== null && $append === []) {
+            throw new RuntimeException('ACP does not advertise context append; reviewed text was not sent.');
+        }
+        // No host tools are exposed. Only the exact reviewed text can be appended.
+        $params = ['cwd' => $workspace, 'mcpServers' => [], ...$append];
         if ($binding !== null) {
             if (!isset($caps['sessionCapabilities']['resume'])) {
                 throw new RuntimeException('ACP cannot resume the saved conversation; use /agy close to forget it');
@@ -542,6 +596,7 @@ final class AcpAgent
         $this->client = null;
         $this->remoteId = null;
         $this->owner = null;
+        $this->reviewedContext = null;
         $this->configOptions = [];
         $this->usage = null;
         $this->prompting = false;

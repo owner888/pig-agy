@@ -12,7 +12,10 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   automatically replay pig's transcript or system prompt into Antigravity.
 - Tool cards must use pig's existing native renderer and actual arguments/results/details; never
   rewrite a renderer or replace images/nested results with a custom approximation.
-- The current migration does not share pig host tools, project rules, Skills or tool catalogs.
+- The current migration does not share pig host tools or tool catalogs. Project context is only
+  the exact bounded text explicitly reviewed and confirmed by the user before the next connection;
+  use the standard command context's loaded project rules and the advertised append interface,
+  never automatic sharing or a prompt fallback. Skill descriptions are local display only.
   Do not expose internal session objects or add a second execution path.
 - An ACP-owned pig session stays owned on resume or remote close. Never route its normal
   input to a different pig model; a new pig session is the way back.

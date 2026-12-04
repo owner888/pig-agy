@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `/agy context` reviews the already-loaded trusted project rules and queues only the exact confirmed text for the next approved ACP connection. Unsupported append refuses the connection before sending it; `/agy context clear` cancels the queued review. `/agy skills` shows names and descriptions locally without reading files or sharing them with the Agent.
+
 ### Changed
 
 - Read binding and handoff records through the read-only session manager, and persist ownership by session-checked `appendEntry()`. Use the extension API for names, messages and privacy checks.

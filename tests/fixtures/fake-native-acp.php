@@ -2,8 +2,9 @@
 
 declare(strict_types=1);
 
-// A synthetic native conversation. It has no tools and refuses any host catalog or context.
+// A synthetic native conversation. It has no tools and accepts only explicitly expected context.
 $statePath = $argv[1];
+$expectedContext = $argv[2] ?? null;
 $state = ['id' => 'fixture-native', 'cwd' => null, 'turns' => 0, 'model' => 'fixture-one', 'thinking' => 'low'];
 $send = static function (array $message): void {
     fwrite(STDOUT, json_encode(['jsonrpc' => '2.0', ...$message], JSON_THROW_ON_ERROR) . "\n");
@@ -28,10 +29,14 @@ while (($line = fgets(STDIN)) !== false) {
     $method = $request['method'] ?? '';
     try {
         if ($method === 'initialize') {
-            $result = ['protocolVersion' => 1, 'agentCapabilities' => ['sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass()]]];
+            $result = ['protocolVersion' => 1, 'agentCapabilities' => ['sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass(), ...($expectedContext === null ? [] : ['systemPrompt' => new stdClass()])]]];
         } elseif (in_array($method, ['session/new', 'session/resume'], true)) {
-            if (($params['mcpServers'] ?? null) !== [] || isset($params['systemPrompt']) || isset($params['_meta'])) {
-                throw new RuntimeException('Host tools and project context are not allowed in this fixture');
+            if (($params['mcpServers'] ?? null) !== [] || isset($params['_meta'])) {
+                throw new RuntimeException('Host tools or extra context are not allowed in this fixture');
+            }
+            $expectedAppend = $expectedContext === null ? null : ['mode' => 'append', 'content' => [['type' => 'text', 'text' => $expectedContext]]];
+            if (($params['systemPrompt'] ?? null) !== $expectedAppend) {
+                throw new RuntimeException('Unexpected reviewed context');
             }
             if ($method === 'session/resume') {
                 if (!is_file($statePath)) {
