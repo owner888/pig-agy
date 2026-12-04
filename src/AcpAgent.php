@@ -127,18 +127,31 @@ final class AcpAgent
         return is_string($model) ? $model : null;
     }
 
-    /** The id a catalogue row carries: the CLI names model and effort together. */
+    /** The catalogue row is the base model; effort is a separate live ACP field. */
     public function currentModelRow(): ?string
     {
-        $model = $this->currentModelId();
+        return $this->currentModelId();
+    }
 
-        if ($model === null) {
-            return null;
+    public function currentThinkingLevel(): ?string
+    {
+        return $this->config('thought_level')['currentValue'] ?? null;
+    }
+
+    /** @return list<string> only values the live ACP session actually advertises */
+    public function thinkingLevels(): array
+    {
+        $config = $this->config('thought_level');
+        if ($config === null) {
+            return [];
         }
-
-        $level = $this->config('thought_level')['currentValue'] ?? null;
-
-        return is_string($level) && $level !== '' ? $model . '-' . $level : $model;
+        $levels = [];
+        foreach ($config['options'] as $option) {
+            if (is_array($option) && is_string($option['value'] ?? null) && $option['value'] !== '' && is_string($option['name'] ?? null)) {
+                $levels[] = $option['value'];
+            }
+        }
+        return array_values(array_unique($levels));
     }
 
     /** Stop host tools immediately, then give the official ACP turn a bounded cancellation grace. */
@@ -294,7 +307,7 @@ final class AcpAgent
             // not offered.
             $effort = null;
             if ($category === 'model' && $value !== null && !in_array($value, $choices, true)) {
-                [$base, $level] = self::splitEffort($value) ?? [null, null];
+                [$base, $level] = AcpModels::splitEffort($value) ?? [null, null];
                 if ($base !== null && in_array($base, $choices, true)) {
                     $value = $base;
                     $effort = $level;
@@ -323,23 +336,6 @@ final class AcpAgent
             }
             return ['ok' => true, 'message' => $message];
         });
-    }
-
-    /**
-     * `gemini-4-neon-high` as `[gemini-4-neon, high]`, for the CLI's combined ids only.
-     *
-     * @return array{0: string, 1: string}|null
-     */
-    private static function splitEffort(string $value): ?array
-    {
-        // `xhigh` first: it ends with `high`.
-        foreach (['xhigh', 'medium', 'high', 'low'] as $level) {
-            $suffix = '-' . $level;
-            if (str_ends_with($value, $suffix) && strlen($value) > strlen($suffix)) {
-                return [substr($value, 0, -strlen($suffix)), $level];
-            }
-        }
-        return null;
     }
 
     private function applyConfig(string $category, string $value): array

@@ -22,13 +22,13 @@
 
 ## 从本地工作区运行
 
-安装官方 [Antigravity CLI](https://antigravity.google/download/) 并在其自身界面登录。使用 pig 2.0.65 或更新版本：
+安装官方 [Antigravity CLI](https://antigravity.google/download/) 并在其自身界面登录。使用 pig 2.0.67 或更新版本：
 
 ```sh
 pig --extension ./extensions/pig-agy.php
 ```
 
-可通过 `AGY_BIN` 指定官方可执行文件，否则从 `PATH` 查找 `agy`。加载扩展不会发起真实账号或模型请求。
+可通过 `AGY_BIN` 指定官方可执行文件，否则从 `PATH` 查找 `agy`。加载扩展不会启动 ACP 或发送模型提示词。首次没有已保存目录的正常可信联网交互会话，会在后台运行官方只读 `agy models` 命令。
 
 ## 交互式 Agent
 
@@ -44,9 +44,9 @@ pig --extension ./extensions/pig-agy.php
 /agy close
 ```
 
-首次选择模型或聊天都需要明确的启动确认。包含思考等级的模型 ID 会选择服务端公布的两个配置项。调整模型和思考等级不会发起模型提示词。原生执行模式由官方 Agent 控制，不由 pig 修改。
+首次选择模型或聊天都需要明确的启动确认。模型选择器列出基础模型 ID；使用 `/thinking` 或 Web 思考下拉框选择当前 ACP 会话实际公布的档位，`/agy thinking` 仍可使用。当 ACP 支持相应基础模型和档位时，也接受旧版包含档位的显式模型 ID。调整模型和思考等级不会发起模型提示词。原生执行模式由官方 Agent 控制，不由 pig 修改。
 
-`/agy models refresh` 显式刷新官方模型目录；刷新失败会提示，并保留上次成功获取的列表，不自动重试。
+成功获取的目录保存在 pig agent 目录下的 `agy-models.json`（通常为 `~/.pig/agent/`），基础模型 ID 与 `thinkingLevels` 分开存储；旧版组合 ID 缓存在本地归并，无需再次调用 CLI。`/model` 及补全只使用本地 JSON 和进程内列表，绝不启动 CLI。若首次后台加载尚未完成，可稍后重新打开模型选择器。以后的启动直接复用已保存目录，不联网刷新。需要更新（如账号或官方 CLI 变化）时，在正常可信联网会话中运行 `/agy models refresh` 显式替换目录；失败时保留上次成功的文件和列表。隐私、离线及非交互启动不会获取目录。
 
 所有 `/agy` 命令均须由用户主动输入。`/agy on` 选择输入路由，`/agy off` 仅可在外部会话尚未建立归属时恢复普通 pig。一旦 ACP 会话创建，pig 会话仍为 Antigravity 专属，切换分支及重新打开均不会改变归属；使用 `/new` 开启普通 pig 会话。启动或恢复失败不会回退到 pig 模型。仅转发用户原始输入和服务端支持的图片附件。ACP 消息在 pig 中仅用于展示，不进入其他模型的上下文。
 

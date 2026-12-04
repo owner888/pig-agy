@@ -22,13 +22,13 @@ The official [Antigravity Terms of Service](https://antigravity.google/terms) an
 
 ## Run from this checkout
 
-Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use pig 2.0.65 or newer:
+Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use pig 2.0.67 or newer:
 
 ```sh
 pig --extension ./extensions/pig-agy.php
 ```
 
-`AGY_BIN` optionally selects the official executable; otherwise `agy` is resolved from `PATH`. No live account or model request is made while loading the extension.
+`AGY_BIN` optionally selects the official executable; otherwise `agy` is resolved from `PATH`. Loading the extension does not start ACP or send a model prompt. The first normal trusted online interactive session without a saved catalogue runs the official read-only `agy models` command in the background.
 
 ## Interactive Agent
 
@@ -44,9 +44,9 @@ Select `agy/<model-id>` from `/model` or the Web picker, or use:
 /agy close
 ```
 
-The first selection or chat opens the same explicit startup confirmation. A model ID that includes its thinking level selects the two advertised configuration options. Model/thinking changes do not submit model prompts. Native execution mode is controlled by the official Agent, not by pig.
+The first selection or chat opens the same explicit startup confirmation. The picker lists base model IDs; use `/thinking` or the Web thinking dropdown to select a level actually advertised by the active ACP session. `/agy thinking` remains available. Explicit legacy combined IDs are also accepted when ACP offers their base and level. Model/thinking changes do not submit model prompts. Native execution mode is controlled by the official Agent, not by pig.
 
-`/agy models refresh` explicitly refreshes the official catalogue; a failed refresh is reported and retains the previous successful list, without an automatic retry.
+The successful catalogue is saved in `agy-models.json` under the pig agent directory (normally `~/.pig/agent/`). The JSON stores base model IDs with separate `thinkingLevels`; older combined cache rows are grouped locally without another CLI call. `/model` and its completion never run the CLI; they use the local JSON and the in-process list. If the first background load is still running, reopen the picker when it finishes. Future startups reuse the saved catalogue without a network refresh. `/agy models refresh` explicitly replaces it in a normal trusted online session, for example after changing accounts or the official CLI. A failed refresh keeps the previous successful file and list. Private, offline and noninteractive startup never fetches it.
 
 All `/agy` commands require a user-entered slash command. `/agy on` selects input routing, `/agy off` returns to ordinary pig only before an external conversation has established ownership. Once an ACP conversation is created, the pig session remains owned by Antigravity across branches and reopening; use `/new` for an ordinary pig conversation. Failed setup or resume never falls back to the pig model. Only raw user input and supported image attachments are forwarded. ACP messages are display-only in pig and do not enter another model's context.
 

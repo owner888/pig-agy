@@ -29,6 +29,10 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   raw input/result payloads. Historical records are rendered as data, never executed.
 - ACP ownership is scoped to the entire pig session, not its current tree branch. All `/agy`
   commands require the user command context.
+- The model catalogue is read-only `agy models`, warmed in the background only when the saved
+  `agy-models.json` is missing in a trusted normal online interactive session. Picker and
+  completion callbacks never run the CLI; later refresh is user-command-only. No ACP connection
+  or permission grant is implied by catalogue warming.
 - No personal paths, credentials or account identities in source, tests, or logs.
 - Automated tests use synthetic subprocesses and tools, never a real account. Live diagnostics
   are manual, explicitly requested, and never part of CI; require operator approval for ACP actions.

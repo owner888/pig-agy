@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.13] - 2026-12-04
+
+Requires pig 2.0.67 or newer.
+
+### Changed
+
+- Group the official catalogue's combined model/effort IDs into base models with separate `thinkingLevels` in both JSON and picker rows. Publish the active ACP session's actual thinking level/options through the new host descriptor; standard `/thinking` and the Web dropdown apply only the advertised ACP configuration. Existing combined IDs and saved version-1 cache rows remain readable without a new fetch. Requires pig 2.0.67 or newer.
+- Persist the official model catalogue in `agy-models.json` after the first normal trusted online interactive startup. Warm it in the background only when missing; model picker and completion calls never launch `agy models`. Explicit `/agy models refresh` atomically replaces the saved list and preserves the last successful catalogue on failure. Private, offline and noninteractive startup does not fetch; no ACP connection is started by catalogue warming.
+
 ## [0.1.12] - 2026-12-04
 
 Requires pig 2.0.65 or newer. This release uses the native ACP path; the former host-tool bridge is removed.

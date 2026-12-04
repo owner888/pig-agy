@@ -81,6 +81,14 @@ final class NativeAgentTest extends TestCase
                 $model = $agent->configure('model', $ctx, 'fixture-two-high');
                 self::assertTrue($model['ok']);
                 self::assertSame('agy/fixture-two • high', $agent->modelLabel());
+                self::assertSame('fixture-two', $agent->currentModelRow());
+                self::assertSame('high', $agent->currentThinkingLevel());
+                self::assertSame(['low', 'high'], $agent->thinkingLevels());
+                self::assertTrue($agent->configure('thought_level', $ctx, 'low')['ok']);
+                self::assertSame('fixture-two', $agent->currentModelRow());
+                self::assertSame('low', $agent->currentThinkingLevel());
+                self::assertFalse($agent->configure('thought_level', $ctx, 'max')['ok']);
+                self::assertTrue($agent->configure('thought_level', $ctx, 'high')['ok']);
                 $answer = $agent->prompt('first fixture', $ctx);
                 self::assertSame('Turn 1: first fixture', $answer['text']);
                 self::assertArrayNotHasKey('tools', $answer['display']);

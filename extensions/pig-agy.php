@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Pig\Async\Async;
+use Pig\CodingAgent\Config;
 use Pig\CodingAgent\Extensions\Events\InputEvent;
 use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionCommandContext;
@@ -56,7 +58,7 @@ return static function (ExtensionApi $pig): void {
         $permission,
     ), $pig, onConversation: $router->claim(...));
     $handoff = new AcpHandoff($pig);
-    $models = new AcpModels();
+    $models = new AcpModels(cachePath: Config::home() . '/agy-models.json');
     $pig->registerExternalAgent(new ExternalAgentChoice(
         'agy', 'agy', 'Official ACP Agent · subscription',
         static function (ExtensionContext $ctx, ?string $model) use ($agent, $handoff, $router): void {
@@ -75,11 +77,18 @@ return static function (ExtensionApi $pig): void {
             $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
         },
         static fn (ExtensionContext $ctx): ?array => $router->isActive()
-            ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine(), 'model' => $agent->currentModelRow(), 'busy' => $agent->isBusy()]
+            ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine(), 'model' => $agent->currentModelRow(), 'busy' => $agent->isBusy(),
+                'thinkingLevel' => $agent->currentThinkingLevel(), 'thinkingLevels' => $agent->thinkingLevels()]
             : null,
         $models->models(...),
         // The host's Stop (a Web page has no escape key) reaches the Agent, not the pig session.
         static fn (ExtensionContext $ctx): bool => $agent->cancel(),
+        setThinking: static function (ExtensionContext $ctx, string $level) use ($agent): void {
+            $result = $agent->configure('thought_level', $ctx, $level);
+            if (!$result['ok']) {
+                throw new RuntimeException($result['message']);
+            }
+        },
     ));
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $router): void {
         try {
@@ -106,8 +115,22 @@ return static function (ExtensionApi $pig): void {
         }
         return $router->handle($event, $ctx, $chat);
     });
-    $pig->on('session_start', static function ($event, ExtensionContext $ctx) use ($router): void {
+    $pig->on('session_start', static function ($event, ExtensionContext $ctx) use ($router, $models, $pig): void {
         $router->restore($ctx);
+        if (!$ctx->hasUi || !in_array($ctx->mode(), ['tui', 'rpc'], true) || $ctx->sessionManager === null
+            || !$ctx->isProjectTrusted() || $pig->isIncognito()
+            || in_array(strtolower((string) getenv('PIG_OFFLINE')), ['1', 'true', 'yes'], true)) {
+            return;
+        }
+        // Only the read-only official catalogue command is warmed. No ACP connection or native
+        // Agent startup is authorized here. Model completion and the picker never await this task.
+        Async::spawn(static function () use ($models, $ctx): void {
+            try {
+                $models->warmOnce();
+            } catch (Throwable $error) {
+                $ctx->ui->notify('Model catalogue: ' . $error->getMessage(), 'warning');
+            }
+        });
     });
     $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent, $router, $handoff): void {
         $handoff->cancel();
@@ -141,7 +164,7 @@ return static function (ExtensionApi $pig): void {
         }
         return null;
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $models): void {
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $models, $pig): void {
         if (!$ctx instanceof ExtensionCommandContext) {
             $ctx->ui->notify('Antigravity commands require a user-entered slash command.', 'warning');
             return;
@@ -236,6 +259,11 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if ($args === 'models refresh') {
+            if ($ctx->sessionManager === null || $pig->isIncognito() || !$ctx->isProjectTrusted()
+                || in_array(strtolower((string) getenv('PIG_OFFLINE')), ['1', 'true', 'yes'], true)) {
+                $ctx->ui->notify('Refresh the model catalogue in a normal trusted online session.', 'warning');
+                return;
+            }
             if ($agent->isBusy()) {
                 $ctx->ui->notify('Wait for the active ACP turn before refreshing the model list.', 'warning');
                 return;
