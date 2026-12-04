@@ -27,8 +27,6 @@ use PigAgy\AgyUsage;
 require_once __DIR__ . '/../src/AcpClient.php';
 require_once __DIR__ . '/../src/AcpCommand.php';
 require_once __DIR__ . '/../src/AcpModels.php';
-require_once __DIR__ . '/../src/ToolBridge.php';
-require_once __DIR__ . '/../src/BridgeServer.php';
 require_once __DIR__ . '/../src/AcpContextUsage.php';
 require_once __DIR__ . '/../src/AgyUsage.php';
 require_once __DIR__ . '/../src/AcpTranscript.php';
@@ -37,59 +35,49 @@ require_once __DIR__ . '/../src/AcpLiveView.php';
 require_once __DIR__ . '/../src/AcpBinding.php';
 require_once __DIR__ . '/../src/AcpDeletion.php';
 require_once __DIR__ . '/../src/AcpSessionConfig.php';
-require_once __DIR__ . '/../src/AcpProjectContext.php';require_once __DIR__ . '/../src/AcpAgent.php';
+require_once __DIR__ . '/../src/AcpAgent.php';
 require_once __DIR__ . '/../src/AcpInputRouter.php';
 require_once __DIR__ . '/../src/AcpHandoff.php';
 
 return static function (ExtensionApi $pig): void {
-    $cardFactory = static fn (string $name, array $arguments, int $pad): ToolExecutionComponent => method_exists($pig, 'createToolExecutionComponent')
-        ? $pig->createToolExecutionComponent($name, $arguments, $pad)
-        : new ToolExecutionComponent($name, $arguments, outputPad: $pad);
+    $cardFactory = static fn (string $name, array $arguments, int $pad): ToolExecutionComponent => $pig->createToolExecutionComponent($name, $arguments, $pad);
     $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, static fn ($message, $options, $theme) => AcpTranscriptRenderer::render($message, $options, $theme, $cardFactory));
-    if (method_exists($pig, 'registerSessionDeletionHandler')) {
-        $pig->registerSessionDeletionHandler(AcpBinding::TYPE, AcpDeletion::delete(...));
-    }
+    $pig->registerSessionDeletionHandler(AcpBinding::TYPE, AcpDeletion::delete(...));
     // Official CLI quota, queried only from /usage or /agy usage, not a periodic footer poll.
     $pig->registerUsage('agy-cli', ['en' => 'Antigravity CLI', 'zh-CN' => 'Antigravity CLI'], AgyUsage::fetch(...), status: false);
     // The official Antigravity harness owns the Agent and its conversation.
-    $inlineFooter = method_exists($pig, 'registerExternalAgent');
-    $router = new AcpInputRouter(showStatus: !$inlineFooter);
-    $skipPermissions = AcpCommand::skipPermissions($pig->cwd());
-    $skipHostReview = AcpCommand::skipHostReview($pig->cwd());
-    $skipStartupApproval = AcpCommand::skipStartupApproval($pig->cwd());
+    $router = new AcpInputRouter($pig, showStatus: false);
     $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission): AcpClient => new AcpClient(
-        new StdioTransport(getenv('AGY_BIN') ?: 'agy', AcpCommand::arguments($skipPermissions), cwd: $workspace),
+        new StdioTransport(getenv('AGY_BIN') ?: 'agy', AcpCommand::arguments(), cwd: $workspace),
         $update,
         $permission,
-    ), $cardFactory, inlineFooter: $inlineFooter, onConversation: $router->claim(...), skipHostReview: $skipHostReview, skipStartupApproval: $skipStartupApproval);
-    $handoff = new AcpHandoff();
+    ), $pig, $cardFactory, onConversation: $router->claim(...));
+    $handoff = new AcpHandoff($pig);
     $models = new AcpModels();
-    if ($inlineFooter) {
-        $pig->registerExternalAgent(new ExternalAgentChoice(
-            'agy', 'agy', 'Official ACP Agent · subscription',
-            static function (ExtensionContext $ctx, ?string $model) use ($agent, $handoff, $router): void {
-                if ($handoff->isBusy()) {
-                    throw new RuntimeException('Handoff is in progress. Wait or use /agy cancel.');
-                }
-                if ($agent->isBusy()) {
-                    // A model change needs the idle ACP connection; asking mid-turn is not an error.
-                    $ctx->ui->notify('Antigravity is still working. Change the model when this turn ends.', 'warning');
-                    return;
-                }
-                // Select the route before the first ACP await. Even a failed setup stays
-                // selected until the person explicitly switches it off or starts /new.
-                $router->enable($ctx);
-                $result = $agent->configure('model', $ctx, $model);
-                $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
-            },
-            static fn (ExtensionContext $ctx): ?array => $router->isActive()
-                ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine(), 'model' => $agent->currentModelRow(), 'busy' => $agent->isBusy()]
-                : null,
-            $models->models(...),
-            // The host's Stop (a Web page has no escape key) reaches the Agent, not the pig session.
-            static fn (ExtensionContext $ctx): bool => $agent->cancel(),
-        ));
-    }
+    $pig->registerExternalAgent(new ExternalAgentChoice(
+        'agy', 'agy', 'Official ACP Agent · subscription',
+        static function (ExtensionContext $ctx, ?string $model) use ($agent, $handoff, $router): void {
+            if ($handoff->isBusy()) {
+                throw new RuntimeException('Handoff is in progress. Wait or use /agy cancel.');
+            }
+            if ($agent->isBusy()) {
+                // A model change needs the idle ACP connection; asking mid-turn is not an error.
+                $ctx->ui->notify('Antigravity is still working. Change the model when this turn ends.', 'warning');
+                return;
+            }
+            // Select the route before the first ACP await. Even a failed setup stays
+            // selected until the person explicitly switches it off or starts /new.
+            $router->enable($ctx);
+            $result = $agent->configure('model', $ctx, $model);
+            $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
+        },
+        static fn (ExtensionContext $ctx): ?array => $router->isActive()
+            ? ['label' => $agent->modelLabel(), 'context' => $agent->usageLine(), 'model' => $agent->currentModelRow(), 'busy' => $agent->isBusy()]
+            : null,
+        $models->models(...),
+        // The host's Stop (a Web page has no escape key) reaches the Agent, not the pig session.
+        static fn (ExtensionContext $ctx): bool => $agent->cancel(),
+    ));
     $chat = static function (string $prompt, ExtensionContext $ctx, array $images = []) use ($agent, $pig, $router): void {
         try {
             $router->enable($ctx);
@@ -101,23 +89,9 @@ return static function (ExtensionApi $pig): void {
                 return;
             }
             $answer = $agent->prompt($prompt, $ctx, $images);
-            if ($answer['display']['nativeCards'] ?? false) {
-                // The unified renderer already drew and stored each tool once. Only the
-                // reply belongs here; the prompt was saved before the external operation.
-                $pig->sendMessage(AcpTranscriptRenderer::TYPE, [], display: true, details: AcpTranscript::replyRecord($answer['display']), triggerTurn: false);
-            } elseif ($ctx->mode() === 'tui') {
-                // Compatibility with hosts that have only the terminal transcript renderer.
-                $pig->sendMessage(AcpTranscriptRenderer::TYPE, [], display: true, details: $answer['display'], triggerTurn: false);
-            } else {
-                // RPC/Web currently renders custom-message content, not PHP renderers.
-                foreach ($answer['display']['tools'] as $tool) {
-                    $ctx->ui->notify($tool['source'] . '/' . $tool['name'] . ': ' . $tool['status']);
-                }
-                $ctx->ui->notify($answer['text'] !== '' ? $answer['text'] : 'Antigravity returned no text.');
-                if ($answer['stopReason'] !== 'end_turn') {
-                    $ctx->ui->notify('Antigravity stopped: ' . $answer['stopReason'], 'warning');
-                }
-            }
+            // Prompt and native display events were already saved. Persist only the reply,
+            // without replaying tool events or duplicating the prompt on the error path.
+            $pig->sendMessage(AcpTranscriptRenderer::TYPE, [], display: true, details: AcpTranscript::replyRecord($answer['display']), triggerTurn: false);
         } catch (Throwable $error) {
             $ctx->ui->notify('ACP turn failed: ' . $error->getMessage(), 'error');
         }
@@ -136,7 +110,6 @@ return static function (ExtensionApi $pig): void {
         $handoff->cancel();
         try {
             $router->reset($ctx);
-            $ctx->ui->setStatus('agy-usage', null);
         } finally {
             $agent->close();
         }
@@ -165,7 +138,7 @@ return static function (ExtensionApi $pig): void {
         }
         return null;
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $inlineFooter): void {
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff): void {
         $args = trim($args);
         if ($handoff->isBusy() && !in_array($args, ['cancel', 'off', 'close'], true)) {
             $ctx->ui->notify('Handoff is in progress. Wait or use /agy cancel.', 'warning');
@@ -174,9 +147,6 @@ return static function (ExtensionApi $pig): void {
         if ($args === 'on') {
             try {
                 $router->enable($ctx);
-                if (!$inlineFooter) {
-                    $ctx->ui->setStatus('agy-usage', $agent->usageLine());
-                }
                 $ctx->ui->notify($router->isOwned() ? 'Antigravity session input enabled. Use /new for a normal pig session.' : 'Antigravity input enabled. Type normally. Creating an ACP conversation assigns this session to Antigravity.');
             } catch (Throwable $error) {
                 $ctx->ui->notify($error->getMessage(), 'error');
@@ -220,7 +190,6 @@ return static function (ExtensionApi $pig): void {
                 if (!$router->isOwned()) {
                     $router->disable($ctx);
                 }
-                $ctx->ui->setStatus('agy-usage', null);
                 if ($args === 'close') {
                     $agent->forget($ctx);
                     if ($router->isOwned()) {
@@ -243,7 +212,11 @@ return static function (ExtensionApi $pig): void {
             }
             return;
         }
-        foreach (['model' => 'model', 'thinking' => 'thought_level', 'mode' => 'mode'] as $command => $category) {
+        if ($args === 'mode' || str_starts_with($args, 'mode ')) {
+            $ctx->ui->notify('Native mode is controlled by the official Agent; pig does not change its permission mode.', 'warning');
+            return;
+        }
+        foreach (['model' => 'model', 'thinking' => 'thought_level'] as $command => $category) {
             if ($args === $command || str_starts_with($args, $command . ' ')) {
                 $value = $args === $command ? null : trim(substr($args, strlen($command) + 1));
                 try {
@@ -265,7 +238,7 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | cancel | model [id] | thinking [level] | mode [value] | usage | close | doctor [session]');
+            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | cancel | model [id] | thinking [level] | usage | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';
@@ -295,5 +268,5 @@ return static function (ExtensionApi $pig): void {
         } finally {
             $client->close();
         }
-    }, 'Chat with Antigravity, select model/thinking/mode, close session, or check ACP');
+    }, 'Chat with Antigravity, select model/thinking, close session, or check ACP');
 };

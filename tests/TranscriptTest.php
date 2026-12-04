@@ -108,7 +108,7 @@ final class TranscriptTest extends TestCase
                 return new AgentToolResult([new TextContent('original payload'), new ImageContent('aW1hZ2UtZml4dHVyZQ==', 'image/png')], ['marker' => 'original detail']);
             }, renderCall: static fn (array $args) => new Text('Native call: ' . $args['text'], 0, 0),
                 renderResult: static fn (AgentToolResult $result, ToolRenderResultOptions $options) => new Text('Native result: ' . $result->details['marker'] . ' blocks=' . count($result->content) . ($options->partial ? ' partial' : ''), 0, 0));
-            $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', $api->name, $api)]);
+            $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', 'fixture', $api)]);
             $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No model request')));
             $loadout = new ToolLoadout($agent, sys_get_temp_dir(), [], new CustomToolSet([new RegisteredTool('fixture.php', 'fixture.php', $definition)]), $runner);
             $loadout->apply();

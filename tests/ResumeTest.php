@@ -6,13 +6,13 @@ use PHPUnit\Framework\TestCase;
 use Pig\Agent\Agent;
 use Pig\Agent\AgentOptions;
 use Pig\Async\Async;
-use Pig\CodingAgent\Extensions\CustomToolSet;
+use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\ExtensionRunner;
 use Pig\CodingAgent\Extensions\ExtensionUi;
+use Pig\CodingAgent\Extensions\LoadedExtension;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Session\SessionManager;
-use Pig\CodingAgent\Tools\ToolLoadout;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpAgent;
 use PigAgy\AcpBinding;
@@ -20,78 +20,75 @@ use PigAgy\AcpClient;
 
 final class ResumeTest extends TestCase
 {
-    private function context(string $cwd, SessionManager $store, ExtensionUi $ui): ExtensionContext
+    /** @return array{ExtensionApi, ExtensionContext, AgentSession} */
+    private function context(string $cwd, SessionManager $store, ExtensionUi $ui): array
     {
+        $api = new ExtensionApi($cwd, 'fixture.php');
         $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('Pig must not call a model')));
-        $runner = new ExtensionRunner([]);
-        $loadout = new ToolLoadout($agent, $cwd, ['read'], new CustomToolSet([]), $runner);
-        $loadout->apply();
-        $session = new AgentSession($agent, $cwd, $store, null, $runner, loadout: $loadout);
-        return new ExtensionContext($cwd, store: $store, ui: $ui, hasUi: true, session: $session);
+        $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', 'fixture', $api)], $cwd, $store);
+        $session = new AgentSession($agent, $cwd, $store, extensionRunner: $runner);
+        $renderer = $this->createStub(\Pig\CodingAgent\ToolExecutionRenderer::class);
+        $runner->wire($session, $ui, static fn () => $renderer);
+        return [$api, $runner->context(), $session];
     }
 
-    private function acp(string $statePath): AcpAgent
+    private function acp(string $statePath, ExtensionApi $api): AcpAgent
     {
         return new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(
-            new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-acp.php', $statePath], cwd: $cwd),
+            new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-native-acp.php', $statePath], cwd: $cwd),
             $update,
             $permission,
-        ));
+        ), $api);
     }
 
-    public function testReopenPigSessionRestoresOfficialConversationAndRefreshesToolBridge(): void
+    public function testReopenPigSessionRestoresOnlyItsOwnNativeConversation(): void
     {
         $root = sys_get_temp_dir() . '/pig-agy-resume-test-' . bin2hex(random_bytes(8));
         mkdir($root, 0700);
-        file_put_contents($root . '/sample.txt', 'sample resume payload');
         $path = $root . '/session.jsonl';
         $stateFile = $root . '/fixture-state.json';
         $ui = $this->createStub(ExtensionUi::class);
         $headings = [];
         $ui->method('select')->willReturnCallback(static function (string $heading, array $choices) use (&$headings): string {
             $headings[] = $heading;
-            return $choices[1];
+            self::assertSame(['Reject', 'Continue without pig tools'], $choices);
+            return 'Continue without pig tools';
         });
         try {
-            $ctx = $this->context($root, SessionManager::create($root, $path), $ui);
-            $agent = $this->acp($stateFile);
+            [$api, $ctx, $session] = $this->context($root, SessionManager::create($root, $path), $ui);
+            $agent = $this->acp($stateFile, $api);
             Async::run(function () use ($ctx, $agent): void {
                 try {
-                    self::assertTrue($agent->configure('mode', $ctx, 'plan')['ok']);
-                    $first = $agent->prompt('fixture-agent-read', $ctx);
-                    self::assertStringStartsWith('Turn 1:', $first['text']);
-                    self::assertStringContainsString('sample resume payload', $first['text']);
-                    self::assertSame('plan', $first['display']['mode']);
+                    self::assertTrue($agent->configure('model', $ctx, 'fixture-two-high')['ok']);
+                    self::assertSame('Turn 1: first', $agent->prompt('first', $ctx)['text']);
                 } finally {
-                    $agent->close(); // lifecycle close, not explicit forget
+                    $agent->close();
                 }
             });
             $binding = AcpBinding::load($ctx);
             self::assertNotNull($binding);
             self::assertFileExists($path);
+            $session->dispose();
 
-            // A new AgentSession reads the binding from disk, not from an old PHP object.
-            $resumed = $this->context($root, SessionManager::open($path), $ui);
+            [$api, $resumed, $session] = $this->context($root, SessionManager::open($path), $ui);
             self::assertSame($binding, AcpBinding::load($resumed));
-            $agent = $this->acp($stateFile);
+            $agent = $this->acp($stateFile, $api);
             Async::run(function () use ($resumed, $agent): void {
                 try {
-                    $second = $agent->prompt('fixture-agent-read', $resumed);
-                    self::assertStringStartsWith('Turn 2:', $second['text']);
-                    self::assertStringContainsString('sample resume payload', $second['text']);
-                    self::assertSame('plan', $second['display']['mode']); // not reset to the new-session default auto
+                    self::assertSame('Turn 2: second', $agent->prompt('second', $resumed)['text']);
+                    self::assertSame('agy/fixture-two • high', $agent->modelLabel());
                 } finally {
                     $agent->close();
                 }
             });
             self::assertTrue((bool) array_filter($headings, static fn (string $title): bool => str_starts_with($title, 'Resume Antigravity ACP?')));
 
-            // A server refusing a resume does not trigger session/new or a model prompt.
+            // A refusal to resume must not silently create a different conversation.
             unlink($stateFile);
-            $agent = $this->acp($stateFile);
+            $agent = $this->acp($stateFile, $api);
             Async::run(function () use ($agent, $resumed): void {
                 try {
-                    $agent->prompt('fixture-agent-read', $resumed);
+                    $agent->prompt('never sent', $resumed);
                     self::fail('Resume should be rejected');
                 } catch (RuntimeException $error) {
                     self::assertStringContainsString('Fixture conversation not found', $error->getMessage());
@@ -103,21 +100,21 @@ final class ResumeTest extends TestCase
             self::assertNull(AcpBinding::load($resumed));
             self::assertTrue(AcpBinding::isOwned($resumed));
 
-            // Copying a custom entry to a different pig session is not an ACP fork.
-            $fork = $this->context($root, SessionManager::create($root, $root . '/fork.jsonl'), $ui);
-            $fork->session->appendHookEntry(AcpBinding::TYPE, ['pigSessionId' => $resumed->session->sessionId(), ...$binding]);
+            // Copying a record to another pig session cannot grant it the remote binding.
+            [$forkApi, $fork, $forkSession] = $this->context($root, SessionManager::create($root, $root . '/fork.jsonl'), $ui);
+            $forkApi->appendEntry(AcpBinding::TYPE, ['pigSessionId' => $resumed->sessionManager->getSessionId(), ...$binding]);
             self::assertNull(AcpBinding::load($fork));
             self::assertFalse(AcpBinding::isOwned($fork));
-            $agent = $this->acp($stateFile);
+            $forkSession->dispose();
+            $agent = $this->acp($stateFile, $api);
             Async::run(function () use ($agent, $resumed): void {
                 try {
-                    $fresh = $agent->prompt('fixture-agent-read', $resumed);
-                    self::assertStringStartsWith('Turn 1:', $fresh['text']);
-                    self::assertSame('auto', $fresh['display']['mode']);
+                    self::assertSame('Turn 1: fresh', $agent->prompt('fresh', $resumed)['text']);
                 } finally {
                     $agent->forget($resumed);
                 }
             });
+            $session->dispose();
         } finally {
             foreach (glob($root . '/*') ?: [] as $file) {
                 if (is_file($file)) {

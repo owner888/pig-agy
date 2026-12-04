@@ -102,7 +102,7 @@ final class BridgeTest extends TestCase
         $api->on('tool_call', static function (ToolCallEvent $event): ?ToolCallEventResult {
             return ($event->input['text'] ?? null) === 'blocked' ? new ToolCallEventResult(block: true, reason: 'blocked by test gate') : null;
         });
-        $runner = new ExtensionRunner([new LoadedExtension('test.php', 'test.php', $api->name, $api)]);
+        $runner = new ExtensionRunner([new LoadedExtension('test.php', 'test.php', 'test', $api)]);
         $agent = new Agent(new AgentOptions(streamFn: static fn () => new AssistantMessageEventStream(), apiKey: 'fixture'));
         $agent->setModel(new Model('test', 'Test', Api::AnthropicMessages, 'anthropic', 'http://127.0.0.1:1', 200_000, 64_000));
         $tool = self::catalog()[0];

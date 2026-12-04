@@ -49,7 +49,7 @@ final class ProjectContextTest extends TestCase
                     $reads[] = $event->input['path'];
                 }
             });
-            $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', $api->name, $api)]);
+            $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', 'fixture', $api)]);
             $pig = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
             $loadout = new ToolLoadout($pig, $project, ['read'], new CustomToolSet([]), $runner, contextFiles: [
                 new ContextFile($global, 'Private ancestor rules not sent.'),

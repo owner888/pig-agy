@@ -22,6 +22,7 @@ use Pig\Ai\Usage;
 use Pig\Ai\UserMessage;
 use Pig\Ai\Utils\AssistantMessageEventStream;
 use Pig\Async\Async;
+use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\ExtensionUi;
 use Pig\CodingAgent\Session\AgentSession;
@@ -41,7 +42,8 @@ final class HandoffTest extends TestCase
             new ToolResultMessage('fixture-call', 'read', [new TextContent('bulk tool result not in handoff')]),
             new CustomMessage('agy-transcript', [], true, ['text' => 'private ACP display record']),
         ])));
-        return new ExtensionContext(sys_get_temp_dir(), model: $model, ui: $ui, hasUi: true, session: new AgentSession($agent, sys_get_temp_dir()));
+        $store = \Pig\CodingAgent\Session\SessionManager::previewOf(sys_get_temp_dir(), $agent->state->messages);
+        return new ExtensionContext(sys_get_temp_dir(), store: $store, model: $model, ui: $ui, hasUi: true, session: new AgentSession($agent, sys_get_temp_dir(), $store));
     }
 
     private static function answer(Model $model, string $text): AssistantMessageEventStream
@@ -65,9 +67,9 @@ final class HandoffTest extends TestCase
             return 'Send reviewed handoff';
         });
         $ctx = $this->context($ui);
-        $before = $ctx->session->messages();
+        $before = $ctx->sessionManager->buildSessionProjection();
         $submitted = [];
-        $handoff = new AcpHandoff();
+        $handoff = new AcpHandoff(new ExtensionApi());
         $result = Async::run(static function () use ($handoff, $ctx, &$submitted): bool {
             return $handoff->run($ctx, static function (string $text, ExtensionContext $context) use (&$submitted): void { $submitted[] = $text; }, static function (Model $model, Context|TranscriptContext $summaryContext, SimpleStreamOptions $options) use ($ctx): AssistantMessageEventStream {
                 self::assertSame($ctx->model, $model);
@@ -83,7 +85,7 @@ final class HandoffTest extends TestCase
         });
         self::assertTrue($result);
         self::assertSame(['Reviewed handoff: continue the fixture implementation.'], $submitted);
-        self::assertSame($before, $ctx->session->messages());
+        self::assertEquals($before, $ctx->sessionManager->buildSessionProjection());
         self::assertFalse($handoff->isBusy());
     }
 
@@ -94,7 +96,7 @@ final class HandoffTest extends TestCase
             $ui->method('editor')->willReturn($editorResult);
             $ui->method('select')->willReturn('Cancel');
             $ctx = $this->context($ui);
-            $handoff = new AcpHandoff();
+            $handoff = new AcpHandoff(new ExtensionApi());
             $result = Async::run(static fn (): bool => $handoff->run($ctx, static fn () => throw new LogicException('Must not submit unapproved handoff'), static fn (Model $model) => self::answer($model, 'Draft')));
             self::assertFalse($result);
             self::assertFalse($handoff->isBusy());
@@ -106,7 +108,7 @@ final class HandoffTest extends TestCase
         $ui = $this->createStub(ExtensionUi::class);
         $ui->method('editor')->willReturnCallback(static fn () => throw new LogicException('Must not open editor after cancellation'));
         $ctx = $this->context($ui);
-        $handoff = new AcpHandoff();
+        $handoff = new AcpHandoff(new ExtensionApi());
         $result = Async::run(static fn (): bool => $handoff->run($ctx, static fn () => throw new LogicException('Must not submit cancelled handoff'), static function (Model $model) use ($handoff): AssistantMessageEventStream {
             $handoff->cancel();
             return self::answer($model, 'Draft');

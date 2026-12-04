@@ -6,6 +6,7 @@ namespace PigAgy;
 
 use Closure;
 use Pig\CodingAgent\Extensions\Events\InputEvent;
+use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Extensions\Results\InputEventResult;
 use RuntimeException;
@@ -18,7 +19,7 @@ final class AcpInputRouter
     private bool $owned = false;
     private ?string $sessionId = null;
 
-    public function __construct(private readonly bool $showStatus = true)
+    public function __construct(private readonly ExtensionApi $pig, private readonly bool $showStatus = true)
     {
     }
 
@@ -35,7 +36,7 @@ final class AcpInputRouter
     public function restore(ExtensionContext $ctx): void
     {
         $this->reset($ctx);
-        $this->sessionId = $ctx->session?->sessionId();
+        $this->sessionId = $ctx->sessionManager?->getSessionId();
         if (AcpBinding::isOwned($ctx)) {
             $this->claim($ctx);
         }
@@ -43,13 +44,13 @@ final class AcpInputRouter
 
     public function claim(ExtensionContext $ctx): void
     {
-        if ($this->sessionId === null || $this->sessionId !== $ctx->session?->sessionId()) {
+        if ($this->sessionId === null || $this->sessionId !== $ctx->sessionManager?->getSessionId()) {
             return; // a late reply from a session already replaced cannot claim the new one
         }
         $this->owned = true;
         // Ownership survives even a non-interactive/untrusted reopen, but such a host may
         // not run ACP. Its input is refused instead of falling back to a pig model.
-        $this->enabled = $ctx->hasUi && $ctx->session !== null && $ctx->isProjectTrusted() && !$ctx->isIncognito();
+        $this->enabled = $ctx->hasUi && $ctx->sessionManager !== null && $ctx->isProjectTrusted() && !$this->pig->isIncognito();
         if ($this->showStatus) {
             $ctx->ui->setStatus('agy-route', $this->enabled ? 'Input → Antigravity (session)' : 'Antigravity session');
         }
@@ -58,8 +59,8 @@ final class AcpInputRouter
     public function enable(ExtensionContext $ctx): void
     {
         $this->sync($ctx);
-        if (!$ctx->hasUi || $ctx->session === null || !$ctx->isProjectTrusted() || !$ctx->isIdle() || $ctx->isIncognito()) {
-            throw new RuntimeException('Antigravity input requires an idle, trusted interactive pig session (not incognito)');
+        if (!$ctx->hasUi || $ctx->sessionManager === null || !$ctx->isProjectTrusted() || !$ctx->isIdle() || $this->pig->isIncognito()) {
+            throw new RuntimeException('Antigravity input requires an idle, trusted interactive pig session with storage (not incognito)');
         }
         $this->enabled = true;
         if ($this->showStatus) {
@@ -87,7 +88,7 @@ final class AcpInputRouter
 
     private function sync(ExtensionContext $ctx): void
     {
-        if ($this->sessionId !== $ctx->session?->sessionId()) {
+        if ($this->sessionId !== $ctx->sessionManager?->getSessionId()) {
             $this->restore($ctx);
         } elseif (!$this->owned && AcpBinding::isOwned($ctx)) {
             $this->claim($ctx);

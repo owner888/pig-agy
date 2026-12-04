@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Read binding and handoff records through the read-only session manager, and persist ownership by session-checked `appendEntry()`. Use the extension API for names, messages and privacy checks.
+- Load on the current pig checkout without the removed working-directory accessor. Restore native ACP startup, prompts, model and thinking selection, display records, cancellation and resume with explicit startup consent and individual permission review. Do not change the native permission mode or share pig host tools, project context or skills. The previous host-tool integration is not wired into this development migration.
+- Use the current native display renderer for every prompt, with no older-host fallback or duplicate tool/prompt records. Retain the native card factory for historical custom messages.
+
 ## [0.1.11] - 2026-12-03
 
 ### Added

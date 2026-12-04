@@ -12,6 +12,7 @@ use Pig\Ai\SystemMessage;
 use Pig\Ai\TranscriptContext;
 use Pig\Ai\Utils\AssistantMessageEventStream;
 use Pig\Async\AbortController;
+use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Session\BranchSummarization;
 use Pig\CodingAgent\Session\CustomMessage;
@@ -36,6 +37,10 @@ final class AcpHandoff
 
     private ?AbortController $abort = null;
 
+    public function __construct(private readonly ExtensionApi $pig)
+    {
+    }
+
     public function isBusy(): bool
     {
         return $this->abort !== null;
@@ -56,15 +61,19 @@ final class AcpHandoff
      */
     public function run(ExtensionContext $ctx, Closure $submit, ?Closure $stream = null): bool
     {
-        if (!$ctx->hasUi || $ctx->session === null || !$ctx->isIdle() || !$ctx->isProjectTrusted() || $ctx->isIncognito() || $this->abort !== null) {
+        if (!$ctx->hasUi || $ctx->sessionManager === null || !$ctx->isIdle() || !$ctx->isProjectTrusted() || $this->pig->isIncognito() || $this->abort !== null) {
             throw new RuntimeException('Handoff requires an idle, trusted interactive pig session (not incognito)');
         }
-        $model = $ctx->model ?? $ctx->session->model();
+        $model = $ctx->model;
         if ($model === null) {
             throw new RuntimeException('Select a pig model before generating a handoff');
         }
         $entries = [];
-        foreach ($ctx->session->messages() as $message) {
+        $messages = [];
+        foreach ($ctx->sessionManager->buildSessionProjection() as $projected) {
+            array_push($messages, ...$projected->messages);
+        }
+        foreach ($messages as $message) {
             // Use the current effective conversation, not all branches or the system prompt.
             // ACP display-only records have no model context and are not handoff input.
             if ($message instanceof SystemMessage || ($message instanceof CustomMessage && $message->isEmpty())) {

@@ -48,16 +48,17 @@ final class InputRouterTest extends TestCase
 
     public function testOnlyExplicitInteractiveModeRoutesRawUserInput(): void
     {
-        $router = new AcpInputRouter();
+        $router = new AcpInputRouter(new ExtensionApi());
         $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No model should run in router test')));
-        $session = new AgentSession($agent, sys_get_temp_dir());
+        $store = SessionManager::previewOf(sys_get_temp_dir(), []);
+        $session = new AgentSession($agent, sys_get_temp_dir(), $store);
         $idle = true;
         $status = [];
         $notices = [];
         $ui = $this->createStub(ExtensionUi::class);
         $ui->method('setStatus')->willReturnCallback(static function (string $key, ?string $value) use (&$status): void { $status[$key] = $value; });
         $ui->method('notify')->willReturnCallback(static function (string $message) use (&$notices): void { $notices[] = $message; });
-        $ctx = new ExtensionContext(sys_get_temp_dir(), isIdle: static function () use (&$idle): bool { return $idle; }, ui: $ui, hasUi: true, session: $session);
+        $ctx = new ExtensionContext(sys_get_temp_dir(), store: $store, isIdle: static function () use (&$idle): bool { return $idle; }, ui: $ui, hasUi: true, session: $session);
         $received = [];
         $chat = static function (string $text, ExtensionContext $context, array $images) use (&$received): void { $received[] = [$text, $images]; };
         self::assertSame('continue', $router->handle(new InputEvent('normal'), $ctx, $chat)->action);
@@ -90,15 +91,18 @@ final class InputRouterTest extends TestCase
         $aborted = false;
         $ui = $this->createStub(ExtensionUi::class);
         $ui->method('setStatus')->willReturnCallback(static function (string $key, ?string $value) use (&$status): void { $status[$key] = $value; });
-        $context = static function (SessionManager $store, bool $hasUi = true) use ($root, $ui, &$aborted): ExtensionContext {
+        $bindingApi = new ExtensionApi($root, 'binding.php');
+        $context = static function (SessionManager $store, bool $hasUi = true) use ($root, $ui, &$aborted, $bindingApi): ExtensionContext {
             $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model should run')));
-            $session = new AgentSession($agent, $root, $store);
+            $runner = new \Pig\CodingAgent\Extensions\ExtensionRunner([new \Pig\CodingAgent\Extensions\LoadedExtension('binding.php', 'binding.php', 'binding', $bindingApi)], $root, $store);
+            $session = new AgentSession($agent, $root, $store, extensionRunner: $runner);
+            $runner->wire($session, $ui);
             return new ExtensionContext($root, store: $store, abort: static function () use (&$aborted): void { $aborted = true; }, ui: $ui, hasUi: $hasUi, session: $session);
         };
         try {
             $path = $root . '/owned.jsonl';
             $ctx = $context(SessionManager::create($root, $path));
-            AcpBinding::save($ctx, 'fixture-session', 'pig-agy-session-0123456789abcdef');
+            AcpBinding::save($bindingApi, $ctx, 'fixture-session', 'pig-agy-session-0123456789abcdef');
             $resumed = $context(SessionManager::open($path));
             // The actual extension's session_start hook is what pig -r invokes.
             $factory = require __DIR__ . '/../extensions/pig-agy.php';
@@ -116,7 +120,7 @@ final class InputRouterTest extends TestCase
             ($api->handlers('before_agent_start')[0])(null, $resumed);
             self::assertTrue($aborted);
             $aborted = false;
-            $router = new AcpInputRouter();
+            $router = new AcpInputRouter($bindingApi);
             $router->restore($resumed);
             self::assertTrue($router->isOwned());
             self::assertSame('Input → Antigravity (session)', $status['agy-route']);
@@ -135,7 +139,7 @@ final class InputRouterTest extends TestCase
             }
             self::assertTrue($router->guardPigRun($resumed));
             self::assertTrue($aborted);
-            AcpBinding::forget($resumed);
+            AcpBinding::forget($bindingApi, $resumed);
             self::assertNull(AcpBinding::load($resumed));
             $router->restore($resumed);
             self::assertTrue($router->isOwned());
@@ -143,7 +147,7 @@ final class InputRouterTest extends TestCase
 
             $normal = $context(SessionManager::create($root, $root . '/normal.jsonl'));
             // A closed marker from a version that allowed closing an unused session is not ownership.
-            $normal->session->appendHookEntry(AcpBinding::TYPE, ['pigSessionId' => $normal->session->sessionId(), 'closed' => true]);
+            $bindingApi->appendEntry(AcpBinding::TYPE, ['pigSessionId' => $normal->sessionManager->getSessionId(), 'closed' => true]);
             $router->restore($normal);
             self::assertFalse($router->isOwned());
             $router->claim($resumed); // late callback from the old session must not claim the new one
@@ -170,17 +174,21 @@ final class InputRouterTest extends TestCase
         mkdir($root, 0700);
         try {
             $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model may run')));
-            $session = new AgentSession($agent, $root);
+            $store = SessionManager::previewOf($root, []);
+            $session = new AgentSession($agent, $root, $store);
             $api = new ExtensionApi($root, 'pig-agy.php');
             (require __DIR__ . '/../extensions/pig-agy.php')($api);
             $choice = $api->externalAgents()['agy'];
             $aborted = false;
             $attempts = 0;
             $ui = $this->createStub(ExtensionUi::class);
-            $ctx = new ExtensionContext($root, abort: static function () use (&$aborted): void { $aborted = true; }, ui: $ui, hasUi: true, session: $session);
+            $renderer = $this->createStub(\Pig\CodingAgent\ToolExecutionRenderer::class);
+            $ctx = new ExtensionContext($root, store: $store, abort: static function () use (&$aborted): void { $aborted = true; }, ui: $ui, hasUi: true, session: $session, toolExecutionRenderer: static fn () => $renderer);
             ($api->handlers('session_start')[0])(new SessionStartEvent(), $ctx);
-            $ui->method('select')->willReturnCallback(static function () use ($api, $choice, $ctx, &$aborted, &$attempts): string {
+            $ui->method('select')->willReturnCallback(static function (string $title, array $options) use ($api, $choice, $ctx, &$aborted, &$attempts): string {
                 $attempts++;
+                self::assertStringContainsString('Pig host tools, project context and skills are not shared', $title);
+                self::assertSame(['Reject', 'Continue without pig tools'], $options);
                 self::assertSame('agy', ($choice->state)($ctx)['label']);
                 // A native turn arriving while the external selector is parked must be blocked.
                 ($api->handlers('before_agent_start')[0])(null, $ctx);
@@ -189,13 +197,13 @@ final class InputRouterTest extends TestCase
             });
             try {
                 ($choice->select)($ctx, null);
-                self::fail('Fixture rejects ACP setup');
+                self::fail('Rejected startup must refuse ACP setup');
             } catch (RuntimeException $error) {
                 self::assertStringContainsString('not approved', $error->getMessage());
             }
             self::assertSame('agy', ($choice->state)($ctx)['label']);
             self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('hello after failure'), $ctx)->action);
-            self::assertSame(2, $attempts);
+            self::assertSame(2, $attempts, 'every attempted connection needs explicit approval');
             ($api->commands()['agy']->handler)('off', $ctx);
             self::assertNull(($choice->state)($ctx));
             self::assertSame('continue', ($api->handlers('input')[0])(new InputEvent('ordinary prompt'), $ctx)->action);
@@ -207,6 +215,6 @@ final class InputRouterTest extends TestCase
     public function testNoHeadlessRouting(): void
     {
         $this->expectException(RuntimeException::class);
-        (new AcpInputRouter())->enable(new ExtensionContext(sys_get_temp_dir()));
+        (new AcpInputRouter(new ExtensionApi()))->enable(new ExtensionContext(sys_get_temp_dir()));
     }
 }
