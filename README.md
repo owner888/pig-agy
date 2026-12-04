@@ -6,15 +6,15 @@ A pure-PHP integration of the official Antigravity CLI with pig using ACP. It is
 
 ## Current development scope
 
-This checkout requires the current pig extension API, including the read-only session manager and explicit persistence for external conversation bindings. It supports native ACP conversations again without exposing a writable `AgentSession`.
+Requires pig 2.0.65 or newer and its current extension API, including the read-only session manager and explicit persistence for external conversation bindings. It supports native ACP conversations again without exposing a writable `AgentSession`.
 
 - Start or resume an approved native ACP conversation in a separate temporary workspace.
 - Select the official Agent's model and thinking level in `/model`, the Web picker, or `/agy` commands.
-- Stream replies and display-only native events, retain local display history, cancel, and resume the same saved conversation.
+- Stream replies and live status-only native tool cards, retain local display history, cancel, and resume the same saved conversation.
 - The official Agent runs with its sandbox. Pig does not change its native permission mode. Every ACP permission request presented by this integration is reviewed individually, with rejection as the first choice; cancellation or incomplete details are denied.
-- **Pig host tools, the MCP bridge and on-demand Skill file reads are not available in this migration.** No pig tool catalog, project files, system prompt or history are automatically sent to the external Agent. Optional project context is reviewed and explicitly approved before the next connection. Historical tool cards are still rendered from saved display records without executing them.
+- **Pig host tools, the MCP bridge and on-demand Skill file reads are not supported in this release.** No pig tool catalog, project files, system prompt or history are automatically sent to the external Agent. Optional project context is reviewed and explicitly approved before the next connection. Historical tool cards are still rendered from saved display records without executing them.
 
-This is a development migration, not a tagged release. The retired host-path fixtures remain in the repository for reference; they are not the active native regression suite.
+This is a development migration, not a tagged release. The retired host bridge, probe and fixtures have been removed; historical display data remains readable.
 
 ## Service boundaries
 
@@ -22,7 +22,7 @@ The official [Antigravity Terms of Service](https://antigravity.google/terms) an
 
 ## Run from this checkout
 
-Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use a matching current pig checkout:
+Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use pig 2.0.65 or newer:
 
 ```sh
 pig --extension ./extensions/pig-agy.php
@@ -36,6 +36,7 @@ Select `agy/<model-id>` from `/model` or the Web picker, or use:
 
 ```text
 /agy model
+/agy models refresh
 /agy thinking
 /agy chat [prompt]
 /agy cancel
@@ -45,13 +46,15 @@ Select `agy/<model-id>` from `/model` or the Web picker, or use:
 
 The first selection or chat opens the same explicit startup confirmation. A model ID that includes its thinking level selects the two advertised configuration options. Model/thinking changes do not submit model prompts. Native execution mode is controlled by the official Agent, not by pig.
 
-`/agy on` selects input routing, `/agy off` returns to ordinary pig only before an external conversation has established ownership. Once an ACP conversation is created, the pig session remains owned by Antigravity; use `/new` for an ordinary pig conversation. Failed setup or resume never falls back to the pig model. Only raw user input and supported image attachments are forwarded. ACP messages are display-only in pig and do not enter another model's context.
+`/agy models refresh` explicitly refreshes the official catalogue; a failed refresh is reported and retains the previous successful list, without an automatic retry.
+
+All `/agy` commands require a user-entered slash command. `/agy on` selects input routing, `/agy off` returns to ordinary pig only before an external conversation has established ownership. Once an ACP conversation is created, the pig session remains owned by Antigravity across branches and reopening; use `/new` for an ordinary pig conversation. Failed setup or resume never falls back to the pig model. Only raw user input and supported image attachments are forwarded. ACP messages are display-only in pig and do not enter another model's context.
 
 Press the normal interrupt key (Esc by default) or the Web Stop control to cancel. Acknowledged cancellation retains the partial reply. If cancellation is not acknowledged within five seconds, the connection closes; the saved binding remains available for a later explicit resume. No request is automatically retried.
 
 ## Resume and deletion
 
-`pig -r` can reopen an owned, persistent pig session and restore its saved ACP binding. The next explicit operation asks for approval and resumes the matching remote conversation. A refusal never silently creates a different one. `/agy close` forgets the remote binding, but not ownership; the next approved input starts a new conversation. The temporary workspace is not durable project storage. Non-persistent and incognito pig sessions cannot start this integration.
+`pig -r` can reopen an owned, persistent pig session and restore its saved ACP binding. The next explicit operation asks for approval and resumes the matching remote conversation. A refusal never silently creates a different one. `/agy close` forgets the remote binding, but not ownership; the next approved input starts a new conversation. The temporary workspace is not durable project storage. Non-persistent and incognito pig sessions cannot start this integration. An external-owned session cannot be converted into a private one in place; start a new private session instead.
 
 Deleting an owned session through pig's normal session deletion flow also invokes the existing linked cleanup handler. It validates the exact owning session and saved remote IDs before cleanup; failure retains the local session for retry. External deletion can be permanent even if the local JSONL goes to trash. No live deletion is performed by the tests.
 
@@ -76,9 +79,9 @@ In an ordinary pig conversation, `/agy handoff` asks the selected pig model to p
 With the pig checkout and its development dependencies next to this directory:
 
 ```sh
-../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests/NativeAgentTest.php tests/InputRouterTest.php tests/HandoffTest.php tests/DeletionTest.php tests/TranscriptTest.php tests/ModelsTest.php tests/UsageTest.php tests/CommandTest.php tests/CancellationTest.php tests/ResumeTest.php tests/ProjectContextTest.php
+../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests
 ```
 
 Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture rejects host catalogs and unexpected context, validates the temporary workspace and session identity, and tests model/thinking selection, display records, explicit permission rejection, cancellation, resume and reviewed-context approval/refusal. No real account, model or CLI is used.
 
-`AgentModeTest`, `BridgeTest`, the former host fixture and manual host probe cover the previous host-tool feature; that feature is not wired into the migrated extension and those are not part of this suite.
+The suite includes protocol-only subprocess tests, native status events and historical card replay. It contains no host-tool execution path.

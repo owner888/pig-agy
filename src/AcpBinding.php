@@ -20,7 +20,8 @@ final class AcpBinding
         if ($manager === null) {
             return null;
         }
-        foreach (array_reverse($manager->getBranch()) as $entry) {
+        // The remote conversation belongs to the whole pig session, not the chosen branch.
+        foreach (array_reverse($manager->getEntries()) as $entry) {
             $note = $entry->message;
             if (!$note instanceof CustomEntry || $note->customType !== self::TYPE) {
                 continue;
@@ -41,7 +42,7 @@ final class AcpBinding
         if ($manager === null) {
             return false;
         }
-        foreach ($manager->getBranch() as $entry) {
+        foreach ($manager->getEntries() as $entry) {
             $note = $entry->message;
             if (!$note instanceof CustomEntry || $note->customType !== self::TYPE) {
                 continue;

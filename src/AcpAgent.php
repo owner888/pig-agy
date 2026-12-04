@@ -52,7 +52,6 @@ final class AcpAgent
     public function __construct(
         private readonly Closure $connect,
         private readonly ExtensionApi $pig,
-        private readonly ?Closure $cardFactory = null,
         private readonly ?Closure $onConversation = null,
     )
     {
@@ -101,11 +100,6 @@ final class AcpAgent
         return $this->active !== null;
     }
 
-    public function hasConversation(): bool
-    {
-        return $this->remoteId !== null;
-    }
-
     public function usageLine(): ?string
     {
         return $this->usage?->line();
@@ -127,7 +121,7 @@ final class AcpAgent
     }
 
     /** The model the official conversation last reported, for the picker's current row. */
-    public function currentModelId(): ?string
+    private function currentModelId(): ?string
     {
         $model = $this->config('model')['currentValue'] ?? null;
         return is_string($model) ? $model : null;
@@ -205,7 +199,7 @@ final class AcpAgent
             $model = $this->config('model')['currentValue'] ?? null;
             $thinking = $this->config('thought_level')['currentValue'] ?? null;
             $mode = $this->config('mode')['currentValue'] ?? null;
-            $this->transcript = new AcpTranscript($prompt, $model, $thinking, $mode, count($images), $renderer);
+            $this->transcript = new AcpTranscript($prompt, $model, $thinking, $renderer, $mode, count($images));
             $this->pig->sendMessage(AcpTranscriptRenderer::TYPE, [], details: $this->transcript->promptRecord(), triggerTurn: false);
             $this->abort->signal->throwIfAborted();
             $promptAbort = $this->promptAbort = new AbortController();
@@ -558,11 +552,10 @@ final class AcpAgent
             return;
         }
         $snapshot = $this->transcript->liveSnapshot();
-        $expanded = $ctx->ui->getToolsExpanded();
         $hideThinking = $this->pig->getSettings()?->hideThinking() ?? false;
         if ($this->liveView === null) {
-            $view = $this->liveView = new AcpLiveView($this->cardFactory);
-            $view->update($snapshot, $expanded, $hideThinking);
+            $view = $this->liveView = new AcpLiveView();
+            $view->update($snapshot, $hideThinking);
             // In the transcript, as another model's streaming answer: it scrolls with the
             // conversation instead of staying pinned above the prompt.
             $ctx->ui->setWidget('agy-response', function (TUI $tui, Theme $theme) use ($view): AcpLiveView {
@@ -570,7 +563,7 @@ final class AcpAgent
                 return $view;
             }, ['placement' => 'transcript']);
         } else {
-            $this->liveView->update($snapshot, $expanded, $hideThinking);
+            $this->liveView->update($snapshot, $hideThinking);
             $this->liveTui?->requestRender();
         }
     }

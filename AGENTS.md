@@ -24,9 +24,11 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
 - Never execute a native agy tool again in pig. Explicit startup consent and individual native
   permission review are required. Only rejection or the server's offered one-time approval can
   be returned; never grant automatically or persist permission grants. Do not change the native
-  permission mode or disable the sandbox. The former host bridge is not loaded by the extension.
-- Keep the previous host fixtures separate from the native regression suite; no host execution
-  is tested by the active native Agent fixtures.
+  permission mode or disable the sandbox. The former host bridge and its fixtures have been removed.
+- Native tool notifications are status-only and are displayed live through the renderer, without
+  raw input/result payloads. Historical records are rendered as data, never executed.
+- ACP ownership is scoped to the entire pig session, not its current tree branch. All `/agy`
+  commands require the user command context.
 - No personal paths, credentials or account identities in source, tests, or logs.
 - Automated tests use synthetic subprocesses and tools, never a real account. Live diagnostics
   are manual, explicitly requested, and never part of CI; require operator approval for ACP actions.

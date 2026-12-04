@@ -11,9 +11,8 @@ use Pig\Tui\Process;
 /**
  * The official CLI's own model catalogue (`agy models`), cached for the picker.
  *
- * `models()` is read while a picker is being built and must not do I/O, so the subprocess is
- * warmed once per process from `session_start` and an empty cache simply leaves the single
- * agent row in place.
+ * The list is fetched on demand once, then cached until an explicit user refresh. A failed
+ * lookup is reported once; it never starts a background retry.
  */
 final class AcpModels
 {
@@ -48,8 +47,26 @@ final class AcpModels
         return $out;
     }
 
-    /** Ask the official CLI once; never throws into a hook, and never blocks the picker. */
-    public function warm(): void
+    /** Refresh only on a user command; keep a previously successful list if the refresh fails. */
+    public function refresh(): array
+    {
+        if ($this->warming) {
+            throw new \RuntimeException('The model catalogue is already loading.');
+        }
+        $previous = $this->cached;
+        $this->cached = null;
+        try {
+            return $this->models();
+        } catch (\Throwable $error) {
+            if ($previous !== null && $previous !== []) {
+                $this->cached = $previous;
+            }
+            throw $error;
+        }
+    }
+
+    /** Ask the official CLI once; report failure without starting an automatic retry. */
+    private function warm(): void
     {
         if ($this->cached !== null || $this->warming) {
             return;
@@ -58,9 +75,14 @@ final class AcpModels
         $this->warming = true;
 
         try {
-            $this->cached = self::parse($this->fetch());
-        } catch (\Throwable) {
+            $models = self::parse($this->fetch());
+            if ($models === []) {
+                throw new \RuntimeException('The official model catalogue returned no model rows.');
+            }
+            $this->cached = $models;
+        } catch (\Throwable $error) {
             $this->cached = [];
+            throw new \RuntimeException('Could not load the official model catalogue.', 0, $error);
         } finally {
             $this->warming = false;
         }
@@ -74,7 +96,10 @@ final class AcpModels
 
         [$exit, $stdout, , $truncated] = Process::runAsync([getenv('AGY_BIN') ?: 'agy', 'models'], 20.0, maxBuffer: 1024 * 1024);
 
-        return $exit === 0 && !$truncated ? $stdout : '';
+        if ($exit !== 0 || $truncated) {
+            throw new \RuntimeException('The model catalogue command failed or returned truncated output.');
+        }
+        return $stdout;
     }
 
     /** @return list<array{id: string, label: string}> */

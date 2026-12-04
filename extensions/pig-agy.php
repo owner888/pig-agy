@@ -49,12 +49,12 @@ return static function (ExtensionApi $pig): void {
     // Official CLI quota, queried only from /usage or /agy usage, not a periodic footer poll.
     $pig->registerUsage('agy-cli', ['en' => 'Antigravity CLI', 'zh-CN' => 'Antigravity CLI'], AgyUsage::fetch(...), status: false);
     // The official Antigravity harness owns the Agent and its conversation.
-    $router = new AcpInputRouter($pig, showStatus: false);
+    $router = new AcpInputRouter($pig);
     $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission): AcpClient => new AcpClient(
         new StdioTransport(getenv('AGY_BIN') ?: 'agy', AcpCommand::arguments(), cwd: $workspace),
         $update,
         $permission,
-    ), $pig, $cardFactory, onConversation: $router->claim(...));
+    ), $pig, onConversation: $router->claim(...));
     $handoff = new AcpHandoff($pig);
     $models = new AcpModels();
     $pig->registerExternalAgent(new ExternalAgentChoice(
@@ -112,7 +112,7 @@ return static function (ExtensionApi $pig): void {
     $pig->on('session_shutdown', static function ($event, ExtensionContext $ctx) use ($agent, $router, $handoff): void {
         $handoff->cancel();
         try {
-            $router->reset($ctx);
+            $router->reset();
         } finally {
             $agent->close();
         }
@@ -141,7 +141,11 @@ return static function (ExtensionApi $pig): void {
         }
         return null;
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff): void {
+    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $models): void {
+        if (!$ctx instanceof ExtensionCommandContext) {
+            $ctx->ui->notify('Antigravity commands require a user-entered slash command.', 'warning');
+            return;
+        }
         $args = trim($args);
         if ($handoff->isBusy() && !in_array($args, ['cancel', 'off', 'close'], true)) {
             $ctx->ui->notify('Handoff is in progress. Wait or use /agy cancel.', 'warning');
@@ -162,10 +166,6 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (in_array($args, ['context', 'context clear', 'skills'], true)) {
-            if (!$ctx instanceof ExtensionCommandContext) {
-                $ctx->ui->notify('Project context review requires a user-entered command.', 'warning');
-                return;
-            }
             try {
                 if ($args === 'context clear') {
                     $agent->clearProjectContext();
@@ -235,6 +235,18 @@ return static function (ExtensionApi $pig): void {
             }
             return;
         }
+        if ($args === 'models refresh') {
+            if ($agent->isBusy()) {
+                $ctx->ui->notify('Wait for the active ACP turn before refreshing the model list.', 'warning');
+                return;
+            }
+            try {
+                $ctx->ui->notify('Refreshed ' . count($models->refresh()) . ' official models.');
+            } catch (Throwable $error) {
+                $ctx->ui->notify('Model catalogue: ' . $error->getMessage(), 'warning');
+            }
+            return;
+        }
         if ($args === 'mode' || str_starts_with($args, 'mode ')) {
             $ctx->ui->notify('Native mode is controlled by the official Agent; pig does not change its permission mode.', 'warning');
             return;
@@ -261,7 +273,7 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | context [clear] | skills | cancel | model [id] | thinking [level] | usage | close | doctor [session]');
+            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | context [clear] | skills | cancel | model [id] | models refresh | thinking [level] | usage | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';

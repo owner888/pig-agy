@@ -19,7 +19,7 @@ final class AcpInputRouter
     private bool $owned = false;
     private ?string $sessionId = null;
 
-    public function __construct(private readonly ExtensionApi $pig, private readonly bool $showStatus = true)
+    public function __construct(private readonly ExtensionApi $pig)
     {
     }
 
@@ -35,7 +35,7 @@ final class AcpInputRouter
 
     public function restore(ExtensionContext $ctx): void
     {
-        $this->reset($ctx);
+        $this->reset();
         $this->sessionId = $ctx->sessionManager?->getSessionId();
         if (AcpBinding::isOwned($ctx)) {
             $this->claim($ctx);
@@ -51,9 +51,6 @@ final class AcpInputRouter
         // Ownership survives even a non-interactive/untrusted reopen, but such a host may
         // not run ACP. Its input is refused instead of falling back to a pig model.
         $this->enabled = $ctx->hasUi && $ctx->sessionManager !== null && $ctx->isProjectTrusted() && !$this->pig->isIncognito();
-        if ($this->showStatus) {
-            $ctx->ui->setStatus('agy-route', $this->enabled ? 'Input → Antigravity (session)' : 'Antigravity session');
-        }
     }
 
     public function enable(ExtensionContext $ctx): void
@@ -63,9 +60,6 @@ final class AcpInputRouter
             throw new RuntimeException('Antigravity input requires an idle, trusted interactive pig session with storage (not incognito)');
         }
         $this->enabled = true;
-        if ($this->showStatus) {
-            $ctx->ui->setStatus('agy-route', $this->owned ? 'Input → Antigravity (session)' : 'Input → Antigravity');
-        }
     }
 
     public function disable(ExtensionContext $ctx): void
@@ -74,20 +68,25 @@ final class AcpInputRouter
         if ($this->owned) {
             throw new RuntimeException('This session belongs to Antigravity. Use /new for an ordinary pig session.');
         }
-        $this->reset($ctx);
+        $this->reset();
     }
 
     /** Lifecycle reset is separate from switching off an owned conversation. */
-    public function reset(ExtensionContext $ctx): void
+    public function reset(): void
     {
         $this->enabled = false;
         $this->owned = false;
         $this->sessionId = null;
-        $ctx->ui->setStatus('agy-route', null);
     }
 
     private function sync(ExtensionContext $ctx): void
     {
+        // Going incognito removes the store but does not replace the session. Ownership
+        // must not silently become an ordinary pig conversation. session_start resets it.
+        if ($ctx->sessionManager === null && $this->owned) {
+            $this->enabled = false;
+            return;
+        }
         if ($this->sessionId !== $ctx->sessionManager?->getSessionId()) {
             $this->restore($ctx);
         } elseif (!$this->owned && AcpBinding::isOwned($ctx)) {

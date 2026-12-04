@@ -1,16 +1,25 @@
 # Changelog
 
-## Unreleased
+## [0.1.12] - 2026-12-04
+
+Requires pig 2.0.65 or newer. This release uses the native ACP path; the former host-tool bridge is removed.
 
 ### Added
 
+- `/agy models refresh` explicitly refreshes the model list, reporting failures and retaining the previous successful list without an automatic retry.
 - `/agy context` reviews the already-loaded trusted project rules and queues only the exact confirmed text for the next approved ACP connection. Unsupported append refuses the connection before sending it; `/agy context clear` cancels the queued review. `/agy skills` shows names and descriptions locally without reading files or sharing them with the Agent.
 
 ### Changed
 
 - Read binding and handoff records through the read-only session manager, and persist ownership by session-checked `appendEntry()`. Use the extension API for names, messages and privacy checks.
-- Load on the current pig checkout without the removed working-directory accessor. Restore native ACP startup, prompts, model and thinking selection, display records, cancellation and resume with explicit startup consent and individual permission review. Do not change the native permission mode or share pig host tools, project context or skills. The previous host-tool integration is not wired into this development migration.
+- Load on the current pig checkout without the removed working-directory accessor. Restore native ACP startup, prompts, model and thinking selection, display records, cancellation and resume with explicit startup consent and individual permission review. Do not change the native permission mode or share pig host tools or skills. Project context is shared only through the explicit review and supported append path described above.
 - Use the current native display renderer for every prompt, with no older-host fallback or duplicate tool/prompt records. Retain the native card factory for historical custom messages.
+- Removed the dormant host bridge, probes, host-only transcript producers and obsolete fixtures. Native observations now display live status-only cards; historical records remain readable without executing their tools.
+
+### Fixed
+
+- ACP ownership survives tree navigation and reopening by reading the full session's entries, not only its selected branch. Removing a store cannot return an owned conversation to ordinary pig input.
+- Require the user-command context for every `/agy` command, so background extension messages cannot dispatch ACP prompts or configuration operations.
 
 ## [0.1.11] - 2026-12-03
 

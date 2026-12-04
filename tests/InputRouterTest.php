@@ -53,17 +53,15 @@ final class InputRouterTest extends TestCase
         $store = SessionManager::previewOf(sys_get_temp_dir(), []);
         $session = new AgentSession($agent, sys_get_temp_dir(), $store);
         $idle = true;
-        $status = [];
         $notices = [];
         $ui = $this->createStub(ExtensionUi::class);
-        $ui->method('setStatus')->willReturnCallback(static function (string $key, ?string $value) use (&$status): void { $status[$key] = $value; });
         $ui->method('notify')->willReturnCallback(static function (string $message) use (&$notices): void { $notices[] = $message; });
         $ctx = new ExtensionContext(sys_get_temp_dir(), store: $store, isIdle: static function () use (&$idle): bool { return $idle; }, ui: $ui, hasUi: true, session: $session);
         $received = [];
         $chat = static function (string $text, ExtensionContext $context, array $images) use (&$received): void { $received[] = [$text, $images]; };
         self::assertSame('continue', $router->handle(new InputEvent('normal'), $ctx, $chat)->action);
         $router->enable($ctx);
-        self::assertSame('Input → Antigravity', $status['agy-route']);
+        self::assertTrue($router->isActive());
         $image = new ImageContent('aW1hZ2UtZml4dHVyZQ==', 'image/png');
         self::assertSame('handled', $router->handle(new InputEvent("  raw text\n", [$image]), $ctx, $chat)->action);
         self::assertSame([["  raw text\n", [$image]]], $received);
@@ -79,7 +77,7 @@ final class InputRouterTest extends TestCase
         self::assertSame('handled', $router->handle(new InputEvent('failure'), $ctx, static fn () => throw new RuntimeException('fixture refusal'))->action);
         self::assertStringContainsString('fixture refusal', end($notices));
         $router->disable($ctx);
-        self::assertNull($status['agy-route']);
+        self::assertFalse($router->isActive());
         self::assertSame('continue', $router->handle(new InputEvent('normal again'), $ctx, $chat)->action);
     }
 
@@ -87,10 +85,8 @@ final class InputRouterTest extends TestCase
     {
         $root = sys_get_temp_dir() . '/pig-agy-owned-test-' . bin2hex(random_bytes(8));
         mkdir($root, 0700);
-        $status = [];
         $aborted = false;
         $ui = $this->createStub(ExtensionUi::class);
-        $ui->method('setStatus')->willReturnCallback(static function (string $key, ?string $value) use (&$status): void { $status[$key] = $value; });
         $bindingApi = new ExtensionApi($root, 'binding.php');
         $context = static function (SessionManager $store, bool $hasUi = true) use ($root, $ui, &$aborted, $bindingApi): ExtensionContext {
             $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model should run')));
@@ -109,7 +105,6 @@ final class InputRouterTest extends TestCase
             $api = new ExtensionApi($root, 'pig-agy.php');
             $factory($api);
             ($api->handlers('session_start')[0])(new SessionStartEvent('resume'), $resumed);
-            self::assertNull($status['agy-route']); // current pig uses the existing model footer
             self::assertSame('agy', $api->externalAgents()['agy']->label);
             self::assertSame('agy', ($api->externalAgents()['agy']->state)($resumed)['label']);
             self::assertNotNull($api->externalAgents()['agy']->cancel);
@@ -123,7 +118,7 @@ final class InputRouterTest extends TestCase
             $router = new AcpInputRouter($bindingApi);
             $router->restore($resumed);
             self::assertTrue($router->isOwned());
-            self::assertSame('Input → Antigravity (session)', $status['agy-route']);
+            self::assertTrue($router->isActive());
             $received = [];
             $chat = static function (string $text) use (&$received): void { $received[] = $text; };
             self::assertSame('handled', $router->handle(new InputEvent('continue original task'), $resumed, $chat)->action);
@@ -183,6 +178,9 @@ final class InputRouterTest extends TestCase
             $attempts = 0;
             $ui = $this->createStub(ExtensionUi::class);
             $renderer = $this->createStub(\Pig\CodingAgent\ToolExecutionRenderer::class);
+            $runner = new \Pig\CodingAgent\Extensions\ExtensionRunner([new \Pig\CodingAgent\Extensions\LoadedExtension('pig-agy.php', 'pig-agy.php', 'pig-agy', $api)], $root, $store);
+            $session->setExtensionRunner($runner);
+            $runner->wire($session, $ui, static fn () => $renderer);
             $ctx = new ExtensionContext($root, store: $store, abort: static function () use (&$aborted): void { $aborted = true; }, ui: $ui, hasUi: true, session: $session, toolExecutionRenderer: static fn () => $renderer);
             ($api->handlers('session_start')[0])(new SessionStartEvent(), $ctx);
             $ui->method('select')->willReturnCallback(static function (string $title, array $options) use ($api, $choice, $ctx, &$aborted, &$attempts): string {
@@ -204,10 +202,62 @@ final class InputRouterTest extends TestCase
             self::assertSame('agy', ($choice->state)($ctx)['label']);
             self::assertSame('handled', ($api->handlers('input')[0])(new InputEvent('hello after failure'), $ctx)->action);
             self::assertSame(2, $attempts, 'every attempted connection needs explicit approval');
+            // An extension-generated slash command receives the base context, not a user command.
             ($api->commands()['agy']->handler)('off', $ctx);
+            self::assertSame('agy', ($choice->state)($ctx)['label']);
+            ($api->commands()['agy']->handler)('chat fixture background input', $ctx);
+            self::assertSame(2, $attempts, 'a background slash command cannot start ACP');
+            ($api->commands()['agy']->handler)('off', $runner->commandContext());
             self::assertNull(($choice->state)($ctx));
             self::assertSame('continue', ($api->handlers('input')[0])(new InputEvent('ordinary prompt'), $ctx)->action);
         } finally {
+            rmdir($root);
+        }
+    }
+
+    public function testOwnershipSurvivesTreeNavigationReopenAndPrivateConversion(): void
+    {
+        $root = sys_get_temp_dir() . '/pig-agy-branch-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        $path = $root . '/session.jsonl';
+        $ui = $this->createStub(ExtensionUi::class);
+        $api = new ExtensionApi($root, 'binding.php');
+        $context = static function (SessionManager $store) use ($root, $ui, $api): array {
+            $runner = new \Pig\CodingAgent\Extensions\ExtensionRunner([new \Pig\CodingAgent\Extensions\LoadedExtension('binding.php', 'binding.php', 'binding', $api)], $root, $store);
+            $session = new AgentSession(new Agent(new AgentOptions()), $root, $store, extensionRunner: $runner);
+            $runner->wire($session, $ui);
+            return [$runner, $session];
+        };
+        try {
+            $store = SessionManager::create($root, $path);
+            $store->append(new \Pig\Ai\UserMessage('fixture before binding'));
+            $before = $store->leaf();
+            [$runner, $session] = $context($store);
+            AcpBinding::save($api, $runner->context(), 'fixture-remote', 'pig-agy-session-0123456789abcdef');
+            $store->goTo($before);
+            $store->appendCustomEntry('branch', 'new branch before binding');
+            self::assertSame([], $store->customEntries(AcpBinding::TYPE));
+            self::assertTrue(AcpBinding::isOwned($runner->context()));
+            $session->dispose();
+
+            [$runner, $session] = $context(SessionManager::open($path));
+            $ctx = $runner->context();
+            self::assertTrue(AcpBinding::isOwned($ctx));
+            self::assertSame('fixture-remote', AcpBinding::load($ctx)['sessionId']);
+            $router = new AcpInputRouter($api);
+            $router->restore($ctx);
+            $session->goIncognito();
+            $private = $runner->context();
+            self::assertNull($private->sessionManager);
+            self::assertSame('handled', $router->handle(new InputEvent('must not fall back'), $private, static fn () => throw new LogicException('Private session must not start ACP'))->action);
+            self::assertTrue($router->isOwned());
+            $session->dispose();
+        } finally {
+            foreach (glob($root . '/*') ?: [] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
             rmdir($root);
         }
     }

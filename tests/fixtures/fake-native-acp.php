@@ -94,6 +94,15 @@ while (($line = fgets(STDIN)) !== false) {
             }
         } elseif ($method === 'session/close') {
             $result = new stdClass();
+        } elseif ($method === 'fixture/permission') {
+            // Protocol-only probe: no action occurs regardless of the synthetic reply.
+            $send(['id' => 'review', 'method' => 'session/request_permission', 'params' => ['toolCall' => ['title' => 'Synthetic review'], 'options' => [['kind' => 'allow_once', 'optionId' => 'one'], ['kind' => 'reject_once', 'optionId' => 'no']]]]);
+            $reply = json_decode((string) fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
+            $result = $reply['result']['outcome'];
+        } elseif ($method === 'fixture/hang') {
+            continue;
+        } elseif ($method === 'fixture/exit') {
+            exit(0);
         } else {
             throw new RuntimeException('Unexpected fixture method');
         }

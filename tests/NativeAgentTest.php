@@ -77,13 +77,13 @@ final class NativeAgentTest extends TestCase
             [$api, $ctx, $agent, $session] = $open(SessionManager::create($root, $path));
             Async::run(function () use ($agent, $ctx, $api, $session, &$workspace): void {
                 self::assertFalse($agent->configure('mode', $ctx)['ok']);
-                self::assertFalse($agent->hasConversation(), 'permission-mode requests must not open a conversation');
+                self::assertNull(AcpBinding::load($ctx), 'permission-mode requests must not open a conversation');
                 $model = $agent->configure('model', $ctx, 'fixture-two-high');
                 self::assertTrue($model['ok']);
                 self::assertSame('agy/fixture-two • high', $agent->modelLabel());
                 $answer = $agent->prompt('first fixture', $ctx);
                 self::assertSame('Turn 1: first fixture', $answer['text']);
-                self::assertTrue($answer['display']['nativeCards']);
+                self::assertArrayNotHasKey('tools', $answer['display']);
                 $api->sendMessage(AcpTranscriptRenderer::TYPE, [], details: AcpTranscript::replyRecord($answer['display']), triggerTurn: false);
                 self::assertSame('first fixture', $api->getSessionName());
                 self::assertSame([], CodingAgent::toLlm($session->messages()));

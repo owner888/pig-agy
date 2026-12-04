@@ -122,7 +122,7 @@ final class ProjectContextTest extends TestCase
         Async::run(function () use ($ctx, $agent): void {
             try {
                 $agent->reviewProjectContext($ctx);
-                self::assertFalse($agent->hasConversation());
+                self::assertNull(AcpBinding::load($ctx));
                 self::assertFileDoesNotExist($this->root . '/state.json');
                 self::assertTrue($agent->configure('model', $ctx, 'fixture-two')['ok']);
                 self::assertNotNull(AcpBinding::load($ctx));
