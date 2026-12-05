@@ -65,8 +65,8 @@ final class ProjectContextTest extends TestCase
             new ContextFile($this->project . '/AGENTS.md', 'Fixture project rules: keep changes small.'),
             new ContextFile($this->project . '/AGENTS.override.md', str_repeat('L', 13000)),
         ], skills: [
-            new Skill('fixture-skill', 'Review fixture files.', '/unread/SKILL.md', '/unread', 'user'),
-            new Skill('fixture-disabled', 'Hidden description.', '/unread/hidden.md', '/unread', 'user', true),
+            new Skill('fixture-skill', 'Review fixture files.', '/unread/SKILL.md', '/unread', (new \Pig\CodingAgent\Packages\PathMetadata('local', 'user', 'top-level', '/unread'))->sourceInfo('/unread/SKILL.md')),
+            new Skill('fixture-disabled', 'Hidden description.', '/unread/hidden.md', '/unread', (new \Pig\CodingAgent\Packages\PathMetadata('local', 'user', 'top-level', '/unread'))->sourceInfo('/unread/hidden.md'), true),
         ]);
         $loadout->apply();
         $session = new AgentSession($pig, $this->project, $store, extensionRunner: $runner, loadout: $loadout, projectTrusted: $trusted);

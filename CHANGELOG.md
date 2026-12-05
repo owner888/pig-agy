@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Match pig's `Skill.sourceInfo` resource metadata in the project-context fixtures. Skill summaries remain local, and no Skill files are read or sent to ACP.
 - Match pig's upstream `MessageRenderOptions` and `ToolRenderContext`. Historical native tool cards retain the recorded call ID when available, and continue to display original arguments and results without executing a tool. Requires the matching pig checkout after 2.0.67.
 - Use the upstream-compatible dialog options array for ACP choices and permission review; the explicit review and refusal defaults are unchanged.
 - Use upstream-compatible command registration options; requires the matching pig checkout after 2.0.67.
