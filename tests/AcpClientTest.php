@@ -39,6 +39,24 @@ final class AcpClientTest extends TestCase
         });
     }
 
+    public function testHostFilesystemAndTerminalRequestsAreNotImplemented(): void
+    {
+        Loop::reset();
+        Async::run(function (): void {
+            $client = new AcpClient($this->transport());
+            try {
+                $client->initialize();
+                self::assertSame([
+                    'fs/read_text_file' => \Pig\Mcp\Protocol\JsonRpc::METHOD_NOT_FOUND,
+                    'fs/write_text_file' => \Pig\Mcp\Protocol\JsonRpc::METHOD_NOT_FOUND,
+                    'terminal/create' => \Pig\Mcp\Protocol\JsonRpc::METHOD_NOT_FOUND,
+                ], $client->request('fixture/host-boundaries', []));
+            } finally {
+                $client->close();
+            }
+        });
+    }
+
     public function testTimeoutAbortAndChildExitSettlePendingRequests(): void
     {
         Loop::reset();

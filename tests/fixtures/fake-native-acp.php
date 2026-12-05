@@ -29,6 +29,9 @@ while (($line = fgets(STDIN)) !== false) {
     $method = $request['method'] ?? '';
     try {
         if ($method === 'initialize') {
+            if (($params['clientCapabilities'] ?? null) !== []) {
+                throw new RuntimeException('Unexpected host capabilities');
+            }
             $result = ['protocolVersion' => 1, 'agentCapabilities' => ['sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass(), ...($expectedContext === null ? [] : ['systemPrompt' => new stdClass()])]]];
         } elseif (in_array($method, ['session/new', 'session/resume'], true)) {
             if (($params['mcpServers'] ?? null) !== [] || isset($params['_meta'])) {
@@ -99,6 +102,14 @@ while (($line = fgets(STDIN)) !== false) {
             $send(['id' => 'review', 'method' => 'session/request_permission', 'params' => ['toolCall' => ['title' => 'Synthetic review'], 'options' => [['kind' => 'allow_once', 'optionId' => 'one'], ['kind' => 'reject_once', 'optionId' => 'no']]]]);
             $reply = json_decode((string) fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
             $result = $reply['result']['outcome'];
+        } elseif ($method === 'fixture/host-boundaries') {
+            // Assert the client refuses host operations without performing any file or process I/O.
+            $result = [];
+            foreach (['fs/read_text_file', 'fs/write_text_file', 'terminal/create'] as $operation) {
+                $send(['id' => 'boundary', 'method' => $operation, 'params' => new stdClass()]);
+                $reply = json_decode((string) fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
+                $result[$operation] = $reply['error']['code'] ?? null;
+            }
         } elseif ($method === 'fixture/hang') {
             continue;
         } elseif ($method === 'fixture/exit') {
