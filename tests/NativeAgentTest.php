@@ -92,7 +92,7 @@ final class NativeAgentTest extends TestCase
                 $answer = $agent->prompt('first fixture', $ctx);
                 self::assertSame('Turn 1: first fixture', $answer['text']);
                 self::assertArrayNotHasKey('tools', $answer['display']);
-                $api->sendMessage(AcpTranscriptRenderer::TYPE, [], details: AcpTranscript::replyRecord($answer['display']), triggerTurn: false);
+                $api->sendMessage(['customType' => AcpTranscriptRenderer::TYPE, 'content' => [], 'display' => true, 'details' => AcpTranscript::replyRecord($answer['display'])], ['triggerTurn' => false]);
                 self::assertSame('first fixture', $api->getSessionName());
                 self::assertSame([], CodingAgent::toLlm($session->messages()));
                 $binding = AcpBinding::load($ctx);

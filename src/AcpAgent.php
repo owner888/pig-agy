@@ -213,7 +213,7 @@ final class AcpAgent
             $thinking = $this->config('thought_level')['currentValue'] ?? null;
             $mode = $this->config('mode')['currentValue'] ?? null;
             $this->transcript = new AcpTranscript($prompt, $model, $thinking, $renderer, $mode, count($images));
-            $this->pig->sendMessage(AcpTranscriptRenderer::TYPE, [], details: $this->transcript->promptRecord(), triggerTurn: false);
+            $this->pig->sendMessage(['customType' => AcpTranscriptRenderer::TYPE, 'content' => [], 'display' => true, 'details' => $this->transcript->promptRecord()], ['triggerTurn' => false]);
             $this->abort->signal->throwIfAborted();
             $promptAbort = $this->promptAbort = new AbortController();
             $off = null;

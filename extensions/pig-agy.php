@@ -103,7 +103,7 @@ return static function (ExtensionApi $pig): void {
             $answer = $agent->prompt($prompt, $ctx, $images);
             // Prompt and native display events were already saved. Persist only the reply,
             // without replaying tool events or duplicating the prompt on the error path.
-            $pig->sendMessage(AcpTranscriptRenderer::TYPE, [], display: true, details: AcpTranscript::replyRecord($answer['display']), triggerTurn: false);
+            $pig->sendMessage(['customType' => AcpTranscriptRenderer::TYPE, 'content' => [], 'display' => true, 'details' => AcpTranscript::replyRecord($answer['display'])], ['triggerTurn' => false]);
         } catch (Throwable $error) {
             $ctx->ui->notify('ACP turn failed: ' . $error->getMessage(), 'error');
         }
@@ -164,7 +164,7 @@ return static function (ExtensionApi $pig): void {
         }
         return null;
     });
-    $pig->registerCommand('agy', static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $models, $pig): void {
+    $pig->registerCommand('agy', ['handler' => static function (string $args, ExtensionContext $ctx) use ($agent, $router, $chat, $handoff, $models, $pig): void {
         if (!$ctx instanceof ExtensionCommandContext) {
             $ctx->ui->notify('Antigravity commands require a user-entered slash command.', 'warning');
             return;
@@ -331,5 +331,5 @@ return static function (ExtensionApi $pig): void {
         } finally {
             $client->close();
         }
-    }, 'Chat with Antigravity, select model/thinking, close session, or check ACP');
+    }, 'description' => 'Chat with Antigravity, select model/thinking, close session, or check ACP']);
 };

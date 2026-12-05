@@ -22,7 +22,7 @@
 
 ## 从本地工作区运行
 
-安装官方 [Antigravity CLI](https://antigravity.google/download/) 并在其自身界面登录。使用 pig 2.0.67 或更新版本：
+安装官方 [Antigravity CLI](https://antigravity.google/download/) 并在其自身界面登录。使用支持上游消息对象与注册选项 API 的 pig 工作区（2.0.67 之后）：
 
 ```sh
 pig --extension ./extensions/pig-agy.php

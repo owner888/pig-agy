@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Use upstream-compatible command registration options; requires the matching pig checkout after 2.0.67.
+- Use the upstream-compatible `sendMessage(message, options)` shape for native ACP display records. Requires the matching pig checkout after 2.0.67; history and execution behavior are unchanged.
+
 ## [0.1.13] - 2026-12-04
 
 Requires pig 2.0.67 or newer.
