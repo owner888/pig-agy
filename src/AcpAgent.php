@@ -77,7 +77,7 @@ final class AcpAgent
             return;
         }
         $text = AcpProjectContext::validateReviewed($reviewed);
-        $choice = $ctx->ui->select('Use this reviewed text as additional official ACP context? Nothing else will be shared.', ['Cancel', 'Use reviewed project context'], 60_000, 'permission');
+        $choice = $ctx->ui->select('Use this reviewed text as additional official ACP context? Nothing else will be shared.', ['Cancel', 'Use reviewed project context'], ['timeout' => 60_000, 'blockedKind' => 'permission']);
         if ($choice !== 'Use reviewed project context') {
             return;
         }
@@ -294,7 +294,7 @@ final class AcpAgent
                 return ['ok' => false, 'message' => 'ACP returned no selectable ' . $category . ' values.'];
             }
             if ($requested === null) {
-                $selected = $ctx->ui->select('Antigravity ' . $config['name'], array_keys($choices), 60_000);
+                $selected = $ctx->ui->select('Antigravity ' . $config['name'], array_keys($choices), ['timeout' => 60_000]);
                 if ($selected === null) {
                     return ['ok' => true, 'message' => 'Selection cancelled.'];
                 }
@@ -387,7 +387,7 @@ final class AcpAgent
                 if ($binding !== null) {
                     $message .= ' Restore the saved official conversation without replaying pig history; its server mode is retained.';
                 }
-                if ($ctx->ui->select($heading . "\n" . $message, ['Reject', 'Continue without pig tools'], 60_000, 'permission') !== 'Continue without pig tools') {
+                if ($ctx->ui->select($heading . "\n" . $message, ['Reject', 'Continue without pig tools'], ['timeout' => 60_000, 'blockedKind' => 'permission']) !== 'Continue without pig tools') {
                     throw new RuntimeException('Antigravity session not approved');
                 }
                 $controller->signal->throwIfAborted();
@@ -500,7 +500,7 @@ final class AcpAgent
 
         $this->asking = true;
         try {
-            $selected = $ctx->ui->select('Antigravity tool permission' . "\n" . $details, ['Reject', 'Allow once'], 60_000, 'permission');
+            $selected = $ctx->ui->select('Antigravity tool permission' . "\n" . $details, ['Reject', 'Allow once'], ['timeout' => 60_000, 'blockedKind' => 'permission']);
             if ($this->active !== $ctx || $this->abort?->signal->aborted()) {
                 return null;
             }

@@ -142,7 +142,7 @@ final class AcpHandoff
             if ($reviewed === null || trim($reviewed) === '' || $controller->signal->aborted()) {
                 return false;
             }
-            if ($ctx->ui->select('Send the reviewed handoff to the official Antigravity Agent?', ['Cancel', 'Send reviewed handoff'], 60_000, 'permission') !== 'Send reviewed handoff' || $controller->signal->aborted()) {
+            if ($ctx->ui->select('Send the reviewed handoff to the official Antigravity Agent?', ['Cancel', 'Send reviewed handoff'], ['timeout' => 60_000, 'blockedKind' => 'permission']) !== 'Send reviewed handoff' || $controller->signal->aborted()) {
                 return false;
             }
             // No transcript or system prompt is attached to this user-approved message.
