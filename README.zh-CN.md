@@ -6,7 +6,7 @@
 
 ## 当前开发范围
 
-要求 pig 2.0.65 或更新版本的扩展 API，包括只读会话管理器与外部会话绑定的显式持久化。原生 ACP 会话已恢复使用，不再需要暴露可修改的 `AgentSession`。
+要求 pig 2.0.68 或更新版本的扩展 API，包括只读会话管理器与外部会话绑定的显式持久化。原生 ACP 会话已恢复使用，不再需要暴露可修改的 `AgentSession`。
 
 - 经用户确认后，在独立临时工作区启动或恢复原生 ACP 会话。
 - 通过 `/model`、Web 模型选择器和 `/agy` 命令选择官方 Agent 的模型和思考等级。
@@ -22,7 +22,7 @@
 
 ## 从本地工作区运行
 
-安装官方 [Antigravity CLI](https://antigravity.google/download/) 并在其自身界面登录。使用支持上游消息对象、注册选项、渲染上下文与资源元数据 API 的 pig 工作区（2.0.67 之后）：
+安装官方 [Antigravity CLI](https://antigravity.google/download/) 并在其自身界面登录。使用支持上游消息对象、注册选项、渲染上下文与资源元数据 API 的 pig 2.0.68 或更新版本：
 
 ```sh
 pig --extension ./extensions/pig-agy.php

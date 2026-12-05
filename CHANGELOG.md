@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.1.14] - 2026-12-06
+
+Requires pig 2.0.68 or newer.
 
 ### Changed
 

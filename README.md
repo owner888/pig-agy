@@ -6,7 +6,7 @@ A pure-PHP integration of the official Antigravity CLI with pig using ACP. It is
 
 ## Current development scope
 
-Requires pig 2.0.65 or newer and its current extension API, including the read-only session manager and explicit persistence for external conversation bindings. It supports native ACP conversations again without exposing a writable `AgentSession`.
+Requires pig 2.0.68 or newer and its current extension API, including the read-only session manager and explicit persistence for external conversation bindings. It supports native ACP conversations again without exposing a writable `AgentSession`.
 
 - Start or resume an approved native ACP conversation in a separate temporary workspace.
 - Select the official Agent's model and thinking level in `/model`, the Web picker, or `/agy` commands.
@@ -22,7 +22,7 @@ The official [Antigravity Terms of Service](https://antigravity.google/terms) an
 
 ## Run from this checkout
 
-Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use a pig checkout with the upstream message-object, registration-options, renderer context and resource metadata APIs (after 2.0.67):
+Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use pig 2.0.68 or newer with the upstream message-object, registration-options, renderer context and resource metadata APIs:
 
 ```sh
 pig --extension ./extensions/pig-agy.php
