@@ -22,7 +22,7 @@ The official [Antigravity Terms of Service](https://antigravity.google/terms) an
 
 ## Run from this checkout
 
-Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use a pig checkout with the upstream message-object and registration-options APIs (after 2.0.67):
+Install the official [Antigravity CLI](https://antigravity.google/download/) and sign in through its own interface. Use a pig checkout with the upstream message-object, registration-options and renderer context APIs (after 2.0.67):
 
 ```sh
 pig --extension ./extensions/pig-agy.php

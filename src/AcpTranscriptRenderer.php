@@ -12,7 +12,7 @@ use Pig\Ai\StopReason;
 use Pig\Ai\TextContent;
 use Pig\Ai\ThinkingContent;
 use Pig\Ai\Usage;
-use Pig\CodingAgent\Extensions\ToolRenderResultOptions;
+use Pig\CodingAgent\Extensions\MessageRenderOptions;
 use Pig\CodingAgent\Interactive\AssistantMessageComponent;
 use Pig\CodingAgent\Interactive\ToolExecutionComponent;
 use Pig\CodingAgent\Interactive\UserMessageComponent;
@@ -28,7 +28,7 @@ final class AcpTranscriptRenderer
 {
     public const string TYPE = 'agy-transcript';
 
-    public static function render(CustomMessage $message, ToolRenderResultOptions $options, Theme $theme, ?Closure $cardFactory = null): ?Container
+    public static function render(CustomMessage $message, MessageRenderOptions $options, Theme $theme, ?Closure $cardFactory = null): ?Container
     {
         $data = $message->details;
 
@@ -118,17 +118,18 @@ final class AcpTranscriptRenderer
 
     public static function card(array $tool, int $outputPad = 1, ?Closure $cardFactory = null): ToolExecutionComponent
     {
+        $id = is_string($tool['toolCallId'] ?? null) ? $tool['toolCallId'] : null;
         if (($tool['source'] ?? null) === 'pig' && is_array($tool['arguments'] ?? null)) {
             // Actual pig calls use their real name, arguments and registered renderer.
             return $cardFactory !== null
-                ? $cardFactory($tool['name'], $tool['arguments'], $outputPad)
-                : new ToolExecutionComponent($tool['name'], $tool['arguments'], outputPad: $outputPad);
+                ? $cardFactory($tool['name'], $tool['arguments'], $outputPad, $id)
+                : new ToolExecutionComponent($tool['name'], $tool['arguments'], outputPad: $outputPad, toolCallId: $id);
         }
         // Native agy observations and legacy preview-only records are not actual pig calls.
         // The existing generic component displays them without inventing a tool definition.
         $source = ($tool['source'] ?? null) === 'pig' ? 'pig' : 'agy';
         $args = is_string($tool['input'] ?? null) && $tool['input'] !== '' ? ['input' => Shell::sanitize($tool['input'])] : [];
-        return new ToolExecutionComponent($source . '/' . Shell::sanitize($tool['name']), $args, outputPad: $outputPad);
+        return new ToolExecutionComponent($source . '/' . Shell::sanitize($tool['name']), $args, outputPad: $outputPad, toolCallId: $id);
     }
 
     public static function updateCard(ToolExecutionComponent $card, array $tool, bool $expanded, bool $live = false): void
@@ -137,6 +138,7 @@ final class AcpTranscriptRenderer
         $duration = is_int($tool['durationMs'] ?? null) ? $tool['durationMs'] : null;
         $partial = $live && in_array($status, ['pending', 'in_progress'], true);
         if (is_array($tool['result']['content'] ?? null)) {
+            $card->markExecutionStarted();
             $result = new AgentToolResult(SessionCodec::decodeContent($tool['result']['content']), $tool['result']['details'] ?? null);
             $card->updateResult($result, failed: !$partial && $status !== 'completed', partial: $partial, durationMs: $duration);
         } elseif (!$partial) {

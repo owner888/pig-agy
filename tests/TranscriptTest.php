@@ -18,6 +18,7 @@ use Pig\CodingAgent\Extensions\ExtensionRunner;
 use Pig\CodingAgent\Extensions\LoadedExtension;
 use Pig\CodingAgent\Extensions\RegisteredTool;
 use Pig\CodingAgent\Extensions\ToolDefinition;
+use Pig\CodingAgent\Extensions\MessageRenderOptions;
 use Pig\CodingAgent\Extensions\ToolRenderResultOptions;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Session\CustomMessage;
@@ -47,7 +48,7 @@ final class TranscriptTest extends TestCase
             ]];
             $message = new CustomMessage(AcpTranscriptRenderer::TYPE, [], true, $snapshot);
             self::assertSame([], CodingAgent::toLlm([$message]));
-            $component = AcpTranscriptRenderer::render($message, new ToolRenderResultOptions(expanded: true), Themes::theme());
+            $component = AcpTranscriptRenderer::render($message, new MessageRenderOptions(expanded: true), Themes::theme());
             self::assertNotNull($component);
             $rendered = Shell::sanitize(implode("\n", $component->render(100)));
             foreach (['Read sample.txt', '1 image attachment(s)', 'Visible reasoning', 'read sample.txt', 'Fixture payload', 'Native observation', 'Final reply', 'Stopped: cancelled'] as $text) {
@@ -86,22 +87,22 @@ final class TranscriptTest extends TestCase
             $definition = new ToolDefinition('fixture_render', 'Fixture renderer', 'Render stored result', ['type' => 'object'],
                 static fn () => throw new LogicException('Historical display must not execute a tool'),
                 renderCall: static fn (array $args) => new Text('Native call: ' . $args['text'], 0, 0),
-                renderResult: static fn (AgentToolResult $result, ToolRenderResultOptions $options) => new Text('Native result: ' . $result->details['marker'] . ' blocks=' . count($result->content), 0, 0));
+                renderResult: static fn (AgentToolResult $result, ToolRenderResultOptions $options, $theme, \Pig\CodingAgent\Extensions\ToolRenderContext $context) => new Text('Native result: ' . $result->details['marker'] . ' blocks=' . count($result->content) . ' id=' . $context->toolCallId, 0, 0));
             $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', 'fixture', $api)]);
             $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No model request')));
             $loadout = new ToolLoadout($agent, sys_get_temp_dir(), [], new CustomToolSet([new RegisteredTool('fixture.php', 'fixture.php', $definition)]), $runner);
             $loadout->apply();
             $session = new AgentSession($agent, sys_get_temp_dir(), null, null, $runner, loadout: $loadout);
             $runner->wire($session, null);
-            $factory = static fn (string $name, array $args, int $pad) => $api->createToolExecutionComponent($name, $args, $pad);
+            $factory = static fn (string $name, array $args, int $pad, ?string $id) => $api->createToolExecutionComponent($name, $args, $pad, $id);
             $snapshot = ['prompt' => 'fixture', 'text' => 'answer', 'tools' => [[
-                'source' => 'pig', 'name' => 'fixture_render', 'status' => 'completed', 'arguments' => ['text' => 'actual argument'],
+                'source' => 'pig', 'name' => 'fixture_render', 'toolCallId' => 'old-call', 'status' => 'completed', 'arguments' => ['text' => 'actual argument'],
                 'result' => ['content' => SessionCodec::encodeContent([new TextContent('original payload'), new ImageContent('aW1hZ2UtZml4dHVyZQ==', 'image/png')]), 'details' => ['marker' => 'original detail']],
             ]]];
-            $component = AcpTranscriptRenderer::render(new CustomMessage(AcpTranscriptRenderer::TYPE, [], true, $snapshot), new ToolRenderResultOptions(expanded: true), Themes::theme(), $factory);
+            $component = AcpTranscriptRenderer::render(new CustomMessage(AcpTranscriptRenderer::TYPE, [], true, $snapshot), new MessageRenderOptions(expanded: true), Themes::theme(), $factory);
             $rendered = Shell::sanitize(implode("\n", $component->render(100)));
             self::assertStringContainsString('Native call: actual argument', $rendered);
-            self::assertStringContainsString('Native result: original detail blocks=2', $rendered);
+            self::assertStringContainsString('Native result: original detail blocks=2 id=old-call', $rendered);
             $session->dispose();
         } finally {
             $this->tearDownGlobalTheme();
@@ -115,7 +116,7 @@ final class TranscriptTest extends TestCase
             $record = new AcpTranscript('fixture question', 'fixture-model', null, $this->createStub(ToolExecutionRenderer::class));
             $record->update(['sessionUpdate' => 'agent_thought_chunk', 'content' => ['text' => 'fixture reasoning']]);
             $record->update(['sessionUpdate' => 'agent_message_chunk', 'content' => ['text' => 'fixture answer']]);
-            $draw = static fn (array $details): string => Shell::sanitize(implode("\n", AcpTranscriptRenderer::render(new CustomMessage(AcpTranscriptRenderer::TYPE, [], details: $details), new ToolRenderResultOptions(expanded: true), Themes::theme())->render(100)));
+            $draw = static fn (array $details): string => Shell::sanitize(implode("\n", AcpTranscriptRenderer::render(new CustomMessage(AcpTranscriptRenderer::TYPE, [], details: $details), new MessageRenderOptions(expanded: true), Themes::theme())->render(100)));
             $asked = $draw($record->promptRecord());
             $answered = $draw(AcpTranscript::replyRecord($record->snapshot('end_turn')));
             self::assertStringContainsString('fixture question', $asked);

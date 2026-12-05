@@ -45,7 +45,7 @@ require_once __DIR__ . '/../src/AcpInputRouter.php';
 require_once __DIR__ . '/../src/AcpHandoff.php';
 
 return static function (ExtensionApi $pig): void {
-    $cardFactory = static fn (string $name, array $arguments, int $pad): ToolExecutionComponent => $pig->createToolExecutionComponent($name, $arguments, $pad);
+    $cardFactory = static fn (string $name, array $arguments, int $pad, ?string $id): ToolExecutionComponent => $pig->createToolExecutionComponent($name, $arguments, $pad, $id);
     $pig->registerMessageRenderer(AcpTranscriptRenderer::TYPE, static fn ($message, $options, $theme) => AcpTranscriptRenderer::render($message, $options, $theme, $cardFactory));
     $pig->registerSessionDeletionHandler(AcpBinding::TYPE, AcpDeletion::delete(...));
     // Official CLI quota, queried only from /usage or /agy usage, not a periodic footer poll.
