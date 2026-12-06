@@ -247,8 +247,11 @@ final class AcpTranscript
 
     public function previewLines(): array
     {
-        $lines = [];
         $body = $this->text !== '' ? $this->text : $this->thought;
+        if (trim($body) === '') {
+            return ['Waiting for Antigravity…'];
+        }
+        $lines = [];
         foreach (array_slice(explode("\n", self::preview($body, 1800, tail: true)), -8) as $line) {
             $lines[] = mb_strimwidth($line, 0, 240, '…', 'UTF-8');
         }

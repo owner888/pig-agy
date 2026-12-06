@@ -52,17 +52,26 @@ final class CancellationTest extends TestCase
                 $listener = $handler;
                 return static function () use (&$listener): void { $listener = null; };
             });
-            $ui->method('setWidget')->willReturnCallback(static function (string $key, mixed $content) use ($tui, &$listener, &$escapes): void {
-                if ($key !== 'agy-response' || !$content instanceof Closure) {
+            $mounted = null;
+            $check = static function () use (&$mounted, &$listener, &$escapes): void {
+                if ($mounted === null) {
                     return;
                 }
-                $component = $content($tui, Themes::theme());
-                $lines = implode("\n", $component->render(100));
+                $lines = implode("\n", $mounted->render(100));
                 if (str_contains($lines, 'Partial fixture response') && $listener !== null && $escapes === 0) {
                     $escapes++;
                     self::assertSame(['consume' => true], $listener("\x1b"));
                 }
+            };
+            $ui->method('setWidget')->willReturnCallback(static function (string $key, mixed $content) use ($tui, &$mounted, $check): void {
+                if ($key !== 'agy-response' || !$content instanceof Closure) {
+                    return;
+                }
+                // The live view is mounted once; later chunks update it and ask the TUI to render.
+                $mounted = $content($tui, Themes::theme());
+                $check();
             });
+            $tui->method('requestRender')->willReturnCallback($check);
             $pig = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
             $store = SessionManager::create($root, $root . '/session.jsonl');
             $runner = new ExtensionRunner([new LoadedExtension('fixture.php', 'fixture.php', 'fixture', $api)], $root, $store);

@@ -219,6 +219,8 @@ final class AcpAgent
             $mode = $this->config('mode')['currentValue'] ?? null;
             $this->transcript = new AcpTranscript($prompt, $model, $thinking, $renderer, $mode, count($images));
             $this->pig->sendMessage(['customType' => AcpTranscriptRenderer::TYPE, 'content' => [], 'display' => true, 'details' => $this->transcript->promptRecord()], ['triggerTurn' => false]);
+            // Show that the model is in flight before its first streamed chunk arrives.
+            $this->refreshPreview();
             $this->abort->signal->throwIfAborted();
             $promptAbort = $this->promptAbort = new AbortController();
             $off = null;
@@ -542,7 +544,7 @@ final class AcpAgent
     {
         $workspaceName = $binding['workspace'] ?? 'pig-agy-session-' . bin2hex(random_bytes(8));
         $workspace = $this->workspace = AcpBinding::workspace($workspaceName);
-        $bridge = new ToolBridge($this->catalog(...), $this->execute(...), $this->hostTools());
+        $bridge = new ToolBridge($this->catalog(...), $this->execute(...), $this->hostTools(), $this->hostSession?->cwd());
         $this->server = new BridgeServer($bridge);
         $this->server->start();
         $this->client = ($this->connect)($workspace, $this->update(...), $this->permission(...), $this->skipPermissions);

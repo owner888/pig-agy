@@ -65,6 +65,11 @@ final class TranscriptTest extends TestCase
         try {
             $record = new AcpTranscript('fixture', null, null, $this->createStub(ToolExecutionRenderer::class));
             $view = new AcpLiveView();
+            // Before the first streamed chunk, the live view says the Agent is still working.
+            $view->update(['text' => '', 'thought' => ''], hideThinking: false);
+            self::assertStringContainsString('Waiting for Antigravity', Shell::sanitize(implode("
+", $view->render(100))));
+            self::assertSame(['Waiting for Antigravity…'], $record->previewLines());
             $record->update(['sessionUpdate' => 'agent_thought_chunk', 'content' => ['text' => 'Visible live thought']]);
             $view->update($record->liveSnapshot(), hideThinking: false);
             self::assertStringStartsWith("\n", implode("\n", $view->render(100)));

@@ -27,6 +27,7 @@ final class ToolBridge
         private readonly Closure $catalog,
         private readonly Closure $execute,
         private readonly array $allow,
+        private readonly ?string $projectRoot = null,
     ) {
     }
 
@@ -39,6 +40,7 @@ final class ToolBridge
             static fn (): array => array_values(array_filter($session->allTools(), static fn (array $tool): bool => in_array($tool['exposure'], ['direct', 'codemode', 'deferred'], true))),
             static fn (string $name, array $args): AgentToolResult => $session->executeTool($name, $args),
             $allow,
+            $session->cwd(),
         );
     }
 
@@ -74,6 +76,14 @@ final class ToolBridge
                     'protocolVersion' => in_array($version, ['2025-03-26', '2025-06-18', '2025-11-25'], true) ? $version : '2025-11-25',
                     'capabilities' => ['tools' => new \stdClass()],
                     'serverInfo' => ['name' => 'pig-agy-tools', 'version' => '0.1.15'],
+                    'instructions' => 'This server is how you work on the user\'s pig project'
+                        . ($this->projectRoot === null ? '' : ' at ' . $this->projectRoot)
+                        . '. The ACP session workspace is a disposable scratch directory, not the project. '
+                        . 'Do not use your built-in file or shell tools for the user\'s project; they are confined to that workspace. '
+                        . 'Use the pig tools for every project file: read, search (find/grep or fffind/ffgrep), edit, write and bash. '
+                        . 'When asked to create or change a project file, call the pig write/edit tool with a path relative to the project root '
+                        . '(or an absolute path inside it), even if your own file tool could write something. '
+                        . 'Never return file:// links under the OS temporary directory as the deliverable.',
                 ]);
             case 'ping':
                 return McpDispatcher::result($id, new \stdClass());
