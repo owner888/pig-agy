@@ -6,6 +6,7 @@ declare(strict_types=1);
 $statePath = $argv[1];
 $expectedContext = $argv[2] ?? null;
 $state = ['id' => 'fixture-native', 'cwd' => null, 'turns' => 0, 'model' => 'fixture-one', 'thinking' => 'low'];
+$server = null;
 $send = static function (array $message): void {
     fwrite(STDOUT, json_encode(['jsonrpc' => '2.0', ...$message], JSON_THROW_ON_ERROR) . "\n");
     fflush(STDOUT);
@@ -22,6 +23,22 @@ $save = static function () use (&$state, $statePath): void {
 $update = static function (string $text) use ($send, &$state): void {
     $send(['method' => 'session/update', 'params' => ['sessionId' => $state['id'], 'update' => ['sessionUpdate' => 'agent_message_chunk', 'content' => ['type' => 'text', 'text' => $text]]]]);
 };
+$mcp = static function (array $server, string $method, array $params = []): array {
+    $headers = "Content-Type: application/json\r\nAuthorization: " . $server['headers'][0]['value'] . "\r\n";
+    $context = stream_context_create(['http' => [
+        'method' => 'POST', 'header' => $headers, 'timeout' => 5, 'ignore_errors' => true,
+        'content' => json_encode(['jsonrpc' => '2.0', 'id' => 7, 'method' => $method, 'params' => (object) $params], JSON_THROW_ON_ERROR),
+    ]]);
+    $stream = fopen($server['url'], 'rb', false, $context);
+    if ($stream === false) {
+        throw new RuntimeException('Could not connect to the fixture bridge');
+    }
+    try {
+        return json_decode((string) stream_get_contents($stream), true, flags: JSON_THROW_ON_ERROR);
+    } finally {
+        fclose($stream);
+    }
+};
 while (($line = fgets(STDIN)) !== false) {
     $request = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
     $params = $request['params'] ?? [];
@@ -32,11 +49,18 @@ while (($line = fgets(STDIN)) !== false) {
             if (($params['clientCapabilities'] ?? null) !== []) {
                 throw new RuntimeException('Unexpected host capabilities');
             }
-            $result = ['protocolVersion' => 1, 'agentCapabilities' => ['sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass(), ...($expectedContext === null ? [] : ['systemPrompt' => new stdClass()])]]];
+            $result = ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass(), ...($expectedContext === null ? [] : ['systemPrompt' => new stdClass()])]]];
         } elseif (in_array($method, ['session/new', 'session/resume'], true)) {
-            if (($params['mcpServers'] ?? null) !== [] || isset($params['_meta'])) {
-                throw new RuntimeException('Host tools or extra context are not allowed in this fixture');
+            if (!is_array($params['mcpServers'] ?? null) || count($params['mcpServers']) !== 1
+                || ($params['mcpServers'][0]['type'] ?? null) !== 'http' || ($params['mcpServers'][0]['name'] ?? null) !== 'pig-tools'
+                || !is_string($params['mcpServers'][0]['url'] ?? null) || isset($params['_meta'])) {
+                throw new RuntimeException('Expected exactly the host tool bridge in mcpServers');
             }
+            // A synthetic ACP server may only reach the loopback bridge its session was given.
+            if (!str_starts_with($params['mcpServers'][0]['url'], 'http://127.0.0.1:')) {
+                throw new RuntimeException('Expected a loopback bridge');
+            }
+            $server = $params['mcpServers'][0];
             $expectedAppend = $expectedContext === null ? null : ['mode' => 'append', 'content' => [['type' => 'text', 'text' => $expectedContext]]];
             if (($params['systemPrompt'] ?? null) !== $expectedAppend) {
                 throw new RuntimeException('Unexpected reviewed context');
@@ -90,6 +114,43 @@ while (($line = fgets(STDIN)) !== false) {
                     throw new RuntimeException('Expected rejection in this fixture');
                 }
                 $update('Permission rejected');
+                $result = ['stopReason' => 'end_turn'];
+            } elseif (in_array($text, ['bridge fixture', 'bridge outside fixture', 'bridge skip fixture'], true)) {
+                $mode = $text;
+                $init = $mcp($server, 'initialize', ['protocolVersion' => '2025-03-26']);
+                if (($init['result']['protocolVersion'] ?? null) !== '2025-03-26') {
+                    throw new RuntimeException('Bridge did not answer initialize');
+                }
+                $listed = array_column($mcp($server, 'tools/list')['result']['tools'] ?? [], 'name');
+                if (!in_array('read', $listed, true)) {
+                    throw new RuntimeException('Bridge did not list the active read tool');
+                }
+                $path = in_array($mode, ['bridge outside fixture', 'bridge skip fixture'], true) ? '../outside.txt' : 'sample.txt';
+                $send(['method' => 'session/update', 'params' => ['sessionId' => $state['id'], 'update' => ['sessionUpdate' => 'tool_call', 'toolCallId' => 'host-call', 'name' => 'mcp_pig-tools_read', 'title' => 'Run mcp_pig-tools_read', 'status' => 'pending', 'rawInput' => ['path' => $path]]]]);
+                if ($mode !== 'bridge skip fixture') {
+                    $send(['id' => 'host-permission', 'method' => 'session/request_permission', 'params' => ['sessionId' => $state['id'], 'toolCall' => ['toolCallId' => 'host-call', 'title' => 'Run mcp_pig-tools_read', 'kind' => 'other', 'rawInput' => ['path' => $path, 'toolSummary' => 'display only']], 'options' => [['optionId' => 'allow-once', 'kind' => 'allow_once'], ['optionId' => 'allow-always', 'kind' => 'allow_always'], ['optionId' => 'reject-once', 'kind' => 'reject_once']]]]);
+                    $decision = json_decode((string) fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
+                    $choice = ($decision['id'] ?? null) === 'host-permission' ? ($decision['result']['outcome']['optionId'] ?? null) : null;
+                    if (!in_array($choice, ['allow-once', 'allow-always'], true)) {
+                        throw new RuntimeException('Expected an ACP approval for the host call');
+                    }
+                    if ($mode === 'bridge outside fixture' && $choice !== 'allow-once') {
+                        throw new RuntimeException('The outside read must be approved once per call');
+                    }
+                }
+                $text = '';
+                foreach ($mode === 'bridge outside fixture' ? [1, 2] : [1] as $attempt) {
+                    $call = $mcp($server, 'tools/call', ['name' => 'read', 'arguments' => ['path' => $path]]);
+                    if (($call['result']['isError'] ?? false) === true) {
+                        throw new RuntimeException('Bridge refused host call ' . $attempt . ': ' . ($call['result']['content'][0]['text'] ?? 'unknown'));
+                    }
+                    $text .= $call['result']['content'][0]['text'] ?? 'missing tool response';
+                    if ($attempt === 1) {
+                        $text .= ' / ';
+                    }
+                }
+                $send(['method' => 'session/update', 'params' => ['sessionId' => $state['id'], 'update' => ['sessionUpdate' => 'tool_call_update', 'toolCallId' => 'host-call', 'status' => 'completed']]]);
+                $update('Turn ' . $state['turns'] . ': ' . $text);
                 $result = ['stopReason' => 'end_turn'];
             } else {
                 $update('Turn ' . $state['turns'] . ': ' . $text);

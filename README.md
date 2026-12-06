@@ -10,11 +10,10 @@ Requires pig 2.0.68 or newer and its current extension API, including the read-o
 
 - Start or resume an approved native ACP conversation in a separate temporary workspace.
 - Select the official Agent's model and thinking level in `/model`, the Web picker, or `/agy` commands.
-- Stream replies and live status-only native tool cards, retain local display history, cancel, and resume the same saved conversation.
-- The official Agent runs with its sandbox. Pig does not change its native permission mode. Every ACP permission request presented by this integration is reviewed individually, with rejection as the first choice; cancellation or incomplete details are denied.
-- **Pig host tools, the MCP bridge and on-demand Skill file reads are not supported in this release.** No pig tool catalog, project files, system prompt or history are automatically sent to the external Agent. Optional project context is reviewed and explicitly approved before the next connection. Historical tool cards are still rendered from saved display records without executing them.
-
-This is a development migration, not a tagged release. The retired host bridge, probe and fixtures have been removed; historical display data remains readable.
+- Stream replies and live native tool cards, retain local display history, cancel, and resume the same saved conversation.
+- **Pig host tools reach the Agent through a session-scoped HTTP MCP bridge.** The bridge is a loopback endpoint with a per-conversation bearer token, started with the ACP connection and closed with it. It lists only the active `read`, `find`, `grep` and `read_skill` tools, plus `codemode` when the person's exact `toolExposure.codemode` setting is `direct`. Everything runs through pig's own `AgentSession::executeTool()`: schema validation, `tool_call` hooks and the codemode sandbox still apply, and a cached listing never authorizes a disabled tool.
+- Every confirmation is reviewed by default: the conversation start, each pig host call, and each ACP permission request (the server's own `allow_always` is the first choice when it offers one). The person's global settings may answer them instead: `agy.skipPermissions` adds the official `--dangerously-skip-permissions` (the sandbox stays), `agy.skipHostReview` answers pig's per-call host dialog, and `agy.skipStartupApproval` answers the conversation-start dialog. These are read from the person's own file only, never a project's.
+- Project context remains opt-in: only the exact text reviewed and confirmed through `/agy context` is appended, and no pig system prompt, transcript or tool result is sent automatically.
 
 ## Service boundaries
 
@@ -44,7 +43,7 @@ Select `agy/<model-id>` from `/model` or the Web picker, or use:
 /agy close
 ```
 
-The first selection or chat opens the same explicit startup confirmation. The picker lists base model IDs; use `/thinking` or the Web thinking dropdown to select a level actually advertised by the active ACP session. `/agy thinking` remains available. Explicit legacy combined IDs are also accepted when ACP offers their base and level. Model/thinking changes do not submit model prompts. Native execution mode is controlled by the official Agent, not by pig.
+The first selection or chat opens the same explicit startup confirmation. The picker lists base model IDs; use `/thinking` or the Web thinking dropdown to select a level actually advertised by the active ACP session. `/agy thinking` remains available. Explicit legacy combined IDs are also accepted when ACP offers their base and level. Model/thinking changes do not submit model prompts. A new conversation asks the official server to use its `auto` mode when it advertises one; the saved native mode is retained on resume. Pig never synthesizes a permission reply in place of the server's own options. `agy.skipPermissions` adds the official `--dangerously-skip-permissions` when the person asks for it in their global settings; `--sandbox` remains.
 
 The successful catalogue is saved in `agy-models.json` under the pig agent directory (normally `~/.pig/agent/`). The JSON stores base model IDs with separate `thinkingLevels`; older combined cache rows are grouped locally without another CLI call. `/model` and its completion never run the CLI; they use the local JSON and the in-process list. If the first background load is still running, reopen the picker when it finishes. Future startups reuse the saved catalogue without a network refresh. `/agy models refresh` explicitly replaces it in a normal trusted online session, for example after changing accounts or the official CLI. A failed refresh keeps the previous successful file and list. Private, offline and noninteractive startup never fetches it.
 
@@ -74,6 +73,10 @@ In an ordinary pig conversation, `/agy handoff` asks the selected pig model to p
 
 `/agy doctor` initializes the official protocol and reports advertised capabilities. `/agy doctor session` performs the existing explicit empty-session diagnostic, without a model prompt or host tools. These are manual operations, not part of CI.
 
+### Live host-tool probe
+
+`php scripts/probe-tool.php --live` is a separate manual diagnostic, never part of CI and never used by the extension at runtime. It uses the person's existing official CLI sign-in in an interactive terminal, starts the real bridge and one real `agy acp` session, registers a synthetic `pig_echo_probe` tool that returns an unpredictable value, and sends one prompt asking the model to call it. It then verifies the ACP HTTP MCP handshake, pig's `tool_call` gate, exactly one execution and the exact returned value; the permission request is shown and requires an explicit `y`. `--inspect-permission` sends the same one prompt but cancels every permission request, printing only sanitized metadata (session match, title, kind, field names, known synthetic values, offered option kinds) to diagnose official CLI protocol changes. Set `PIG_DIR` if the pig checkout is elsewhere.
+
 ## Offline tests
 
 With the pig checkout and its development dependencies next to this directory:
@@ -82,6 +85,6 @@ With the pig checkout and its development dependencies next to this directory:
 ../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests
 ```
 
-Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture rejects host catalogs and unexpected context, validates the temporary workspace and session identity, and tests model/thinking selection, display records, explicit permission rejection, cancellation, resume and reviewed-context approval/refusal. No real account, model or CLI is used.
+Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture requires the loopback host bridge, validates the temporary workspace and session identity, and tests model/thinking selection, host tool discovery and execution, the ACP and host confirmation flows, display records, explicit rejection, cancellation, resume and reviewed-context approval/refusal. No real account, model or CLI is used.
 
-The suite includes protocol-only subprocess tests, native status events and historical card replay. It contains no host-tool execution path.
+The suite includes protocol-only subprocess tests, an authenticated bridge round trip, native status events and historical card replay.

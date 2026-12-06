@@ -45,14 +45,20 @@ final class ResumeTest extends TestCase
     {
         $root = sys_get_temp_dir() . '/pig-agy-resume-test-' . bin2hex(random_bytes(8));
         mkdir($root, 0700);
+        mkdir($root . '/home', 0700);
+        $environment = [];
+        foreach (['PIG_CODING_AGENT_DIR', 'PI_HOME'] as $key) {
+            $environment[$key] = getenv($key);
+            putenv($key . '=' . $root . '/home');
+        }
         $path = $root . '/session.jsonl';
         $stateFile = $root . '/fixture-state.json';
         $ui = $this->createStub(ExtensionUi::class);
         $headings = [];
         $ui->method('select')->willReturnCallback(static function (string $heading, array $choices) use (&$headings): string {
             $headings[] = $heading;
-            self::assertSame(['Reject', 'Continue without pig tools'], $choices);
-            return 'Continue without pig tools';
+            self::assertSame(['Reject', 'Start with per-call review'], $choices);
+            return 'Start with per-call review';
         });
         try {
             [$api, $ctx, $session] = $this->context($root, SessionManager::create($root, $path), $ui);
@@ -121,6 +127,10 @@ final class ResumeTest extends TestCase
                     unlink($file);
                 }
             }
+            foreach ($environment as $key => $value) {
+                putenv($value === false ? $key : $key . '=' . $value);
+            }
+            rmdir($root . '/home');
             rmdir($root);
         }
     }

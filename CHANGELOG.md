@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The session-scoped HTTP MCP host-tool bridge is back: a loopback endpoint with a per-conversation bearer token, started and closed with the ACP connection. It lists the active `read`, `find`, `grep` and `read_skill` tools, plus `codemode` only under an exact `toolExposure.codemode: "direct"` setting. Every call goes through `AgentSession::executeTool()`, so schema validation, `tool_call` guards and the codemode sandbox still apply; a cached listing never authorizes a disabled tool. Host cards use the actual tool, arguments and result, and the ACP observation of the same call is not drawn twice.
+- The person's `agy.skipPermissions`, `agy.skipHostReview` and `agy.skipStartupApproval` settings answer the official, host and startup confirmations again. They are read from the global settings file only; `agy.skipPermissions` adds the official `--dangerously-skip-permissions` and `--sandbox` stays.
+- ACP permission review offers the server's own `allow_always` as the first choice when it sends one, then `Allow once`, then `Reject`; a recognized host call approved that way is not asked again until the conversation closes. The conversation-start dialog offers the project-read grant again, and a new conversation requests the server's `auto` mode when advertised.
+
+- The manual live probe is back: `scripts/probe-tool.php --live` verifies the real CLI bridge end to end with a synthetic unpredictable echo, and `--inspect-permission` prints sanitized permission metadata only. `ProbePermission` recognizes exactly the synthetic call and the server's `allow_once` option. It is never part of CI or the extension runtime.
+
+### Changed
+
+- The transcript draws host calls from the bridge as real pig tool cards (name, arguments, result, duration) and keeps native agy notifications status-only. Historical records remain display-only.
+
 ## [0.1.14] - 2026-12-06
 
 Requires pig 2.0.68 or newer.
@@ -87,18 +101,6 @@ Requires pig 2.0.65 or newer. This release uses the native ACP path; the former 
 ### Fixed
 
 - Select the agy route before ACP initialization or model configuration can suspend, and block native pig turns while selected instead of closing a busy ACP connection to start one. Persist and claim ownership immediately after a returned conversation ID, so a later configuration failure cannot route input back to pig. Dispose a disconnected transport before the next explicit operation without retrying the failed request.
-
-## Unreleased
-
-### Added
-
-- Stop works in the Web page during an ACP turn: it cancels the Agent (the same as Escape in the terminal) and the button follows the Agent's own busy state, not pig's streaming flag.
-
-### Changed
-
-- Stream the live answer inside the transcript (`placement: 'transcript'`) instead of a pinned panel, so it scrolls with the conversation and, when the turn ends, is replaced by the same user/assistant records any model leaves.
-- Draw a display-only turn as the same user bubble and assistant message as any other model: no `Antigravity` header, `You`/`Antigravity reply` labels or context line in the transcript. The footer keeps the model in the same `agy/<model> • level` shape as any provider and its context reading as `1.3%/1.0M`, a finished native step adds no invented result text, and the in-flight Web widget no longer lists tools a second time.
-- Offer the official CLI's own models (`agy models`) directly in `/model` as `agy/<model-id>` rows, and in the Web model dropdowns, instead of one agy row that opens a second dialog. The list is cached from `session_start` and an empty answer keeps the single row. Selecting a row creates or resumes the conversation and sets that model, as `/agy model` does. A CLI id names model and effort together (`gemini-4-neon-high`); it is split into the session's model and thinking-level options, so both take effect instead of reporting "Value is not offered".
 
 ## [0.1.6] - 2026-12-03
 

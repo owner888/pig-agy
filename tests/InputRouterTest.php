@@ -185,8 +185,8 @@ final class InputRouterTest extends TestCase
             ($api->handlers('session_start')[0])(new SessionStartEvent(), $ctx);
             $ui->method('select')->willReturnCallback(static function (string $title, array $options) use ($api, $choice, $ctx, &$aborted, &$attempts): string {
                 $attempts++;
-                self::assertStringContainsString('Pig host tools, project context and skills are not shared', $title);
-                self::assertSame(['Reject', 'Continue without pig tools'], $options);
+                self::assertStringContainsString('Pig permission hooks still apply', $title);
+                self::assertSame(['Reject', 'Start with per-call review'], $options);
                 self::assertSame('agy', ($choice->state)($ctx)['label']);
                 // A native turn arriving while the external selector is parked must be blocked.
                 ($api->handlers('before_agent_start')[0])(null, $ctx);

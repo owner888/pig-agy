@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PigAgy;
 
 use Closure;
+use Pig\Agent\AgentError;
 use Pig\Agent\AgentToolResult;
 use Pig\Agent\ToolExecutionStartEvent;
 use Pig\Agent\ToolExecutionUpdateEvent;
@@ -21,6 +22,9 @@ final class AcpTranscript
     private string $thought = '';
     /** @var array<string, array{name:string,status:string,finished:bool}> native observations only */
     private array $tools = [];
+    /** @var array<string, true> ACP observations of host MCP calls, recorded by the actual host execution instead. */
+    private array $hostObservations = [];
+    private int $nextHost = 0;
     private bool $closed = false;
     /** @var list<string> */
     private array $renderProblems = [];
@@ -105,9 +109,84 @@ final class AcpTranscript
 
     public function permissionRejected(array $call): void
     {
-        if (!$this->closed) {
-            $this->observe($call, 'denied');
+        if ($this->closed) {
+            return;
         }
+        $name = self::hostName($call);
+        if ($name !== null) {
+            $args = is_array($call['rawInput'] ?? null) ? $call['rawInput'] : [];
+            unset($args['toolSummary']);
+            $id = $this->hostStart($name, $args);
+            $this->tools[$id]['status'] = 'denied';
+            $result = new AgentToolResult([new TextContent('ACP permission denied before host execution')]);
+            $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->finish(new ToolExecutionEndEvent($id, $name, $result, true)));
+            $this->tools[$id]['finished'] = true;
+            return;
+        }
+        $this->observe($call, 'denied');
+    }
+
+    /** The pig tool an ACP observation names, when the bridge is the real executor of that call. */
+    private static function hostName(array $call): ?string
+    {
+        foreach (['name', 'title'] as $field) {
+            $value = $call[$field] ?? null;
+            if (is_string($value) && preg_match('/\A(?:Run )?mcp_pig-tools_(read|find|grep|codemode|read_skill)\z/', $value, $match) === 1) {
+                return $match[1];
+            }
+        }
+        return null;
+    }
+
+    /** The bridge's own card for a pig host call, with its actual arguments and results. */
+    public function hostStart(string $name, array $args): string
+    {
+        $id = 'host:' . (++$this->nextHost);
+        $this->tools[$id] = ['name' => $name, 'status' => 'pending', 'finished' => false, 'arguments' => $args];
+        $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->start(new ToolExecutionStartEvent($id, $name, $args)));
+        return $id;
+    }
+
+    public function hostRunning(string $id): void
+    {
+        if (isset($this->tools[$id])) {
+            $this->tools[$id]['status'] = 'in_progress';
+        }
+    }
+
+    public function hostProgress(string $id, AgentToolResult $result): void
+    {
+        if (!isset($this->tools[$id]) || $this->tools[$id]['finished']) {
+            return;
+        }
+        $name = $this->tools[$id]['name'];
+        $arguments = is_array($this->tools[$id]['arguments'] ?? null) ? $this->tools[$id]['arguments'] : [];
+        $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->update(new ToolExecutionUpdateEvent($id, $name, $arguments, $result)));
+    }
+
+    public function hostFinished(string $id, AgentToolResult $result, int $durationMs): void
+    {
+        if (!isset($this->tools[$id]) || $this->tools[$id]['finished']) {
+            return;
+        }
+        $this->tools[$id]['status'] = 'completed';
+        $this->tools[$id]['finished'] = true;
+        $name = $this->tools[$id]['name'];
+        $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->finish(new ToolExecutionEndEvent($id, $name, $result, false, $durationMs)));
+    }
+
+    public function hostFailed(string $id, Throwable $error, int $durationMs): void
+    {
+        if (!isset($this->tools[$id]) || $this->tools[$id]['finished']) {
+            return;
+        }
+        $this->tools[$id]['status'] = 'failed';
+        $this->tools[$id]['finished'] = true;
+        $result = $error instanceof AgentError
+            ? new AgentToolResult([new TextContent($error->getMessage())], $error->details, $error->usage, $error->structuredContent)
+            : new AgentToolResult([new TextContent($error->getMessage())]);
+        $name = $this->tools[$id]['name'];
+        $this->display(fn (ToolExecutionRenderer $renderer) => $renderer->finish(new ToolExecutionEndEvent($id, $name, $result, true, $durationMs)));
     }
 
     private function observe(array $call, ?string $status): bool
@@ -116,6 +195,15 @@ final class AcpTranscript
             return false;
         }
         $id = 'acp:' . $call['toolCallId'];
+        // A call the host bridge actually ran is drawn once, with its real arguments and result.
+        if (self::hostName($call) !== null) {
+            $this->hostObservations[$id] = true;
+            unset($this->tools[$id]);
+            return false;
+        }
+        if (isset($this->hostObservations[$id])) {
+            return false;
+        }
         $new = !isset($this->tools[$id]);
         if ($new) {
             $title = $call['title'] ?? null;

@@ -5,9 +5,13 @@ declare(strict_types=1);
 use PHPUnit\Framework\TestCase;
 use Pig\Agent\Agent;
 use Pig\Agent\AgentOptions;
+use Pig\Agent\ToolExecutionEndEvent;
+use Pig\Agent\ToolExecutionStartEvent;
+use Pig\Agent\ToolExecutionUpdateEvent;
 use Pig\Async\Async;
 use Pig\Async\Loop;
 use Pig\CodingAgent\CodingAgent;
+use Pig\CodingAgent\Extensions\CustomToolSet;
 use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionRunner;
 use Pig\CodingAgent\Extensions\ExtensionUi;
@@ -15,6 +19,7 @@ use Pig\CodingAgent\Extensions\LoadedExtension;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Session\SessionManager;
 use Pig\CodingAgent\ToolExecutionRenderer;
+use Pig\CodingAgent\Tools\ToolLoadout;
 use Pig\Mcp\Transports\StdioTransport;
 use PigAgy\AcpAgent;
 use PigAgy\AcpBinding;
@@ -22,7 +27,7 @@ use PigAgy\AcpClient;
 use PigAgy\AcpTranscript;
 use PigAgy\AcpTranscriptRenderer;
 
-/** The migrated Agent does not advertise or execute pig host tools. All subprocesses are fixtures. */
+/** The host bridge and every confirmation dialog of the migrated native Agent. All subprocesses are fixtures. */
 final class NativeAgentTest extends TestCase
 {
     public function testMissingNativeRendererRefusesBeforeOpeningAConversation(): void
@@ -34,28 +39,49 @@ final class NativeAgentTest extends TestCase
         $agent->prompt('fixture', new \Pig\CodingAgent\Extensions\ExtensionContext('.'));
     }
 
-    public function testNativeConversationPersistsResumesAndCancelsWithoutHostTools(): void
+    public function testNativeConversationBridgesHostToolsAndPersistsWithoutReplayingThem(): void
     {
         Loop::reset();
         $root = sys_get_temp_dir() . '/pig-agy-native-' . bin2hex(random_bytes(8));
         mkdir($root, 0700);
+        mkdir($root . '/project', 0700);
+        mkdir($root . '/home', 0700);
+        $environment = [];
+        foreach (['HOME', 'PIG_CODING_AGENT_DIR', 'PI_HOME'] as $key) {
+            $environment[$key] = getenv($key);
+            putenv($key . '=' . $root . '/home');
+        }
+        file_put_contents($root . '/project/sample.txt', 'sample payload for ACP');
+        file_put_contents($root . '/outside.txt', 'synthetic outside payload');
+        $cwd = $root . '/project';
         $path = $root . '/session.jsonl';
         $state = $root . '/state.json';
         $agent = null;
         $session = null;
         $workspace = null;
         $approvals = [];
+        $hostDialogs = [];
+        $events = [];
         $cancelled = false;
         $ui = $this->createStub(ExtensionUi::class);
-        $ui->method('select')->willReturnCallback(static function (string $title, array $choices) use (&$approvals): string {
+        $ui->method('getToolsExpanded')->willReturn(true);
+        $ui->method('select')->willReturnCallback(static function (string $title, array $choices) use (&$approvals, &$hostDialogs): string {
             $approvals[] = $choices;
-            if (str_starts_with($title, 'Antigravity tool permission')) {
-                self::assertSame(['Reject', 'Allow once'], $choices);
-                return 'Reject';
+            [$heading] = explode("\n", $title, 2);
+            if ($heading === 'Antigravity tool permission') {
+                self::assertSame(['Always allow (this conversation)', 'Allow once', 'Reject'], $choices);
+                return str_contains($title, 'Synthetic action') ? 'Reject' : 'Allow once';
             }
-            self::assertStringContainsString('Pig host tools, project context and skills are not shared', $title);
-            self::assertSame(['Reject', 'Continue without pig tools'], $choices);
-            return 'Continue without pig tools';
+            if (str_starts_with($heading, 'Antigravity requests pig tool:')) {
+                $hostDialogs[] = [$heading, $title];
+                self::assertSame(['Always allow (this conversation)', 'Allow once', 'Reject'], $choices);
+                return 'Always allow (this conversation)';
+            }
+            self::assertStringContainsString('Grant built-in project reads inside:', $title);
+            self::assertStringContainsString(str_starts_with($heading, 'Resume') ? 'Resume the saved native mode' : 'Default native mode: auto', $title);
+            self::assertStringContainsString('Pig permission hooks still apply', $title);
+            self::assertSame(['Reject', 'Allow project reads for this session'], $choices);
+            return 'Allow project reads for this session';
         });
         $ui->method('setWidget')->willReturnCallback(static function (string $key, mixed $content) use (&$agent, &$cancelled): void {
             if ($key === 'agy-response' && !$cancelled && is_array($content) && str_contains(implode("\n", $content), 'Partial fixture response')) {
@@ -64,13 +90,29 @@ final class NativeAgentTest extends TestCase
             }
         });
         $renderer = $this->createStub(ToolExecutionRenderer::class);
-        $open = static function (SessionManager $store) use ($root, $state, $ui, $renderer): array {
+        $renderer->method('start')->willReturnCallback(static function (ToolExecutionStartEvent $event) use (&$events): void {
+            $events[] = ['start', $event->toolName, $event->arguments];
+        });
+        $renderer->method('update')->willReturnCallback(static function (ToolExecutionUpdateEvent $event) use (&$events): void {
+            $events[] = ['update', $event->toolName];
+        });
+        $renderer->method('finish')->willReturnCallback(static function (ToolExecutionEndEvent $event) use (&$events): void {
+            $events[] = ['finish', $event->toolName, $event->isError];
+        });
+        $open = static function (SessionManager $store, ?bool $skipPermissions = null, ?bool $skipHostReview = null, ?bool $skipStartupApproval = null, ?Closure $onConnect = null) use ($root, $cwd, $state, $ui, $renderer): array {
             $api = new ExtensionApi($root, 'fixture-native.php');
             $runner = new ExtensionRunner([new LoadedExtension('fixture-native.php', 'fixture-native.php', 'fixture-native', $api)], $root, $store);
-            $session = new AgentSession(new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request'))), $root, $store, extensionRunner: $runner);
+            $agent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
+            $loadout = new ToolLoadout($agent, $cwd, ['read', 'find', 'grep'], new CustomToolSet(), $runner);
+            $loadout->apply();
+            $session = new AgentSession($agent, $cwd, $store, extensionRunner: $runner, loadout: $loadout);
             $session->setMode('rpc');
             $runner->wire($session, $ui, static fn () => $renderer);
-            $agent = new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-native-acp.php', $state], cwd: $cwd), $update, $permission), $api);
+            $connect = static function (string $workspace, Closure $update, Closure $permission, bool $skip) use ($state, $onConnect): AcpClient {
+                $onConnect?->__invoke($skip);
+                return new AcpClient(new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-native-acp.php', $state], cwd: $workspace), $update, $permission);
+            };
+            $agent = new AcpAgent($connect, $api, null, $skipPermissions, $skipHostReview, $skipStartupApproval);
             return [$api, $runner->context(), $agent, $session];
         };
         try {
@@ -103,22 +145,50 @@ final class NativeAgentTest extends TestCase
             self::assertFileExists($path);
             $session->dispose();
             [$api, $ctx, $agent, $session] = $open(SessionManager::open($path));
-            Async::run(function () use ($agent, $ctx, $api): void {
-                self::assertSame('Turn 2: second fixture', $agent->prompt('second fixture', $ctx)['text']);
+            Async::run(function () use ($agent, $ctx, $api, &$events, &$approvals, &$hostDialogs): void {
+                $bridge = $agent->prompt('bridge fixture', $ctx);
+                self::assertStringContainsString('sample payload for ACP', $bridge['text']);
+                self::assertArrayNotHasKey('tools', $bridge['display']);
+
+                $outside = $agent->prompt('bridge outside fixture', $ctx);
+                self::assertSame(2, substr_count($outside['text'], 'synthetic outside payload'));
+                // The first outside read asks pig; the second is covered by "always" for this conversation.
+                self::assertCount(1, array_filter($hostDialogs, static fn (array $dialog): bool => str_starts_with($dialog[0], 'Antigravity requests pig tool:')));
+
+                self::assertSame('Turn 4: second fixture', $agent->prompt('second fixture', $ctx)['text']);
                 self::assertSame('first fixture', $api->getSessionName());
                 self::assertSame('Permission rejected', $agent->prompt('permission fixture', $ctx)['text']);
                 $answer = $agent->prompt('cancel fixture', $ctx);
                 self::assertSame('cancelled', $answer['stopReason']);
                 self::assertSame('Partial fixture response', $answer['text']);
+
+                // Host cards carry the real pig tool name, arguments and results, once.
+                $starts = array_values(array_filter($events, static fn (array $event): bool => $event[0] === 'start' && !str_starts_with($event[1], 'agy/')));
+                self::assertSame(['read', 'read', 'read'], array_column($starts, 1));
+                self::assertSame([['path' => 'sample.txt'], ['path' => '../outside.txt'], ['path' => '../outside.txt']], array_column($starts, 2));
+                self::assertSame(3, count(array_filter($events, static fn (array $event): bool => $event[0] === 'finish' && $event[1] === 'read')));
+                self::assertSame([], array_values(array_filter($events, static fn (array $event): bool => str_starts_with($event[1], 'agy/mcp_pig-tools'))));
+
                 $agent->close();
             });
             self::assertTrue($cancelled);
-            self::assertSame([['Reject', 'Continue without pig tools'], ['Reject', 'Continue without pig tools'], ['Reject', 'Allow once']], $approvals);
+            // Start, resume, one ACP review per host call, one host review, the synthetic review.
+            self::assertSame([
+                ['Reject', 'Allow project reads for this session'],
+                ['Reject', 'Allow project reads for this session'],
+                ['Always allow (this conversation)', 'Allow once', 'Reject'],
+                ['Always allow (this conversation)', 'Allow once', 'Reject'],
+                ['Always allow (this conversation)', 'Allow once', 'Reject'],
+                ['Always allow (this conversation)', 'Allow once', 'Reject'],
+            ], $approvals);
         } finally {
             if ($agent !== null) {
                 Async::run(static fn () => $agent->close());
             }
             $session?->dispose();
+            foreach ($environment as $key => $value) {
+                $value === false ? putenv($key) : putenv($key . '=' . $value);
+            }
             if ($workspace !== null && is_dir($workspace) && scandir($workspace) === ['.', '..']) {
                 rmdir($workspace);
             }
@@ -127,6 +197,74 @@ final class NativeAgentTest extends TestCase
                     unlink($file);
                 }
             }
+            foreach (glob($root . '/project/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($root . '/project');
+            rmdir($root . '/home');
+            rmdir($root);
+        }
+    }
+
+    public function testThePersonSettingsAnswerEveryConfirmation(): void
+    {
+        Loop::reset();
+        $root = sys_get_temp_dir() . '/pig-agy-skip-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        mkdir($root . '/project', 0700);
+        mkdir($root . '/home', 0700);
+        $environment = [];
+        foreach (['HOME', 'PIG_CODING_AGENT_DIR', 'PI_HOME'] as $key) {
+            $environment[$key] = getenv($key);
+            putenv($key . '=' . $root . '/home');
+        }
+        file_put_contents($root . '/project/sample.txt', 'sample payload for ACP');
+        file_put_contents($root . '/outside.txt', 'synthetic outside payload');
+        $path = $root . '/session.jsonl';
+        $state = $root . '/state.json';
+        $agent = null;
+        $session = null;
+        $approvals = [];
+        $skip = [];
+        $ui = $this->createStub(ExtensionUi::class);
+        $ui->method('select')->willReturnCallback(static function (string $title, array $choices) use (&$approvals): string {
+            $approvals[] = [$title, $choices];
+            throw new LogicException('A skipped confirmation must not open a dialog');
+        });
+        $renderer = $this->createStub(ToolExecutionRenderer::class);
+        $api = new ExtensionApi($root, 'fixture-native.php');
+        $store = SessionManager::create($root, $path);
+        $runner = new ExtensionRunner([new LoadedExtension('fixture-native.php', 'fixture-native.php', 'fixture-native', $api)], $root, $store);
+        $pigAgent = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
+        $loadout = new ToolLoadout($pigAgent, $root . '/project', ['read', 'find', 'grep'], new CustomToolSet(), $runner);
+        $loadout->apply();
+        $session = new AgentSession($pigAgent, $root . '/project', $store, extensionRunner: $runner, loadout: $loadout);
+        $session->setMode('rpc');
+        $runner->wire($session, $ui, static fn () => $renderer);
+        try {
+            $agent = new AcpAgent(static function (string $workspace, Closure $update, Closure $permission, bool $skipPermissions) use ($state, &$skip): AcpClient {
+                $skip[] = $skipPermissions;
+                return new AcpClient(new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-native-acp.php', $state], cwd: $workspace), $update, $permission);
+            }, $api, null, true, true, true);
+            Async::run(function () use ($agent, $runner): void {
+                $answer = $agent->prompt('bridge skip fixture', $runner->context());
+                self::assertStringContainsString('synthetic outside payload', $answer['text']);
+                $agent->close();
+            });
+            self::assertSame([true], $skip);
+            self::assertSame([], $approvals);
+        } finally {
+            Async::run(static fn () => $agent?->close());
+            $session->dispose();
+            foreach (glob($root . '/*') ?: [] as $file) {
+                is_file($file) ? unlink($file) : null;
+            }
+            unlink($root . '/project/sample.txt');
+            rmdir($root . '/project');
+            foreach ($environment as $key => $value) {
+                $value === false ? putenv($key) : putenv($key . '=' . $value);
+            }
+            rmdir($root . '/home');
             rmdir($root);
         }
     }

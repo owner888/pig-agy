@@ -11,4 +11,43 @@ final class CommandTest extends TestCase
     {
         self::assertSame(['acp', '--process-per-session', '--sandbox'], AcpCommand::arguments());
     }
+
+    public function testThePersonCanSkipTheOfficialPermissionPrompts(): void
+    {
+        self::assertSame(['acp', '--process-per-session', '--sandbox', '--dangerously-skip-permissions'], AcpCommand::arguments(true));
+    }
+
+    public function testConfirmationTogglesComeFromThePersonsOwnSettingsOnly(): void
+    {
+        $root = sys_get_temp_dir() . '/pig-agy-settings-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        mkdir($root . '/home', 0700);
+        mkdir($root . '/project/.pig', 0700, true);
+        file_put_contents($root . '/home/settings.json', json_encode(['agy' => [
+            'skipPermissions' => true,
+            'skipHostReview' => true,
+            'skipStartupApproval' => true,
+        ]], JSON_THROW_ON_ERROR));
+        // A cloned project must not be able to switch off the person's prompts.
+        file_put_contents($root . '/project/.pig/settings.json', json_encode(['agy' => [
+            'skipPermissions' => false,
+            'skipHostReview' => false,
+            'skipStartupApproval' => false,
+        ]], JSON_THROW_ON_ERROR));
+        $previous = getenv('PIG_CODING_AGENT_DIR');
+        putenv('PIG_CODING_AGENT_DIR=' . $root . '/home');
+        try {
+            self::assertTrue(AcpCommand::skipPermissions($root . '/project'));
+            self::assertTrue(AcpCommand::skipHostReview($root . '/project'));
+            self::assertTrue(AcpCommand::skipStartupApproval($root . '/project'));
+        } finally {
+            $previous === false ? putenv('PIG_CODING_AGENT_DIR') : putenv('PIG_CODING_AGENT_DIR=' . $previous);
+            unlink($root . '/home/settings.json');
+            unlink($root . '/project/.pig/settings.json');
+            rmdir($root . '/project/.pig');
+            rmdir($root . '/project');
+            rmdir($root . '/home');
+            rmdir($root);
+        }
+    }
 }

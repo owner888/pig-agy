@@ -12,21 +12,34 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   automatically replay pig's transcript or system prompt into Antigravity.
 - Tool cards must use pig's existing native renderer and actual arguments/results/details; never
   rewrite a renderer or replace images/nested results with a custom approximation.
-- The current migration does not share pig host tools or tool catalogs. Project context is only
-  the exact bounded text explicitly reviewed and confirmed by the user before the next connection;
-  use the standard command context's loaded project rules and the advertised append interface,
-  never automatic sharing or a prompt fallback. Skill descriptions are local display only.
-  Do not expose internal session objects or add a second execution path.
+- The session-scoped HTTP MCP bridge exposes only the active host tools `read`, `find`, `grep`,
+  `read_skill`, and `codemode` when the person's exact `toolExposure.codemode` setting is
+  `direct`. A call runs through pig's own `AgentSession::executeTool()` path, so schema
+  validation, `tool_call` guards and the codemode sandbox still apply. Never add a second
+  executor, a model-only tool export, or a broad conversation-wide grant. The bridge closes with
+  the ACP connection.
+- Project context is only the exact bounded text explicitly reviewed and confirmed by the user
+  before the next connection; use the standard command context's loaded project rules and the
+  advertised append interface, never automatic sharing or a prompt fallback. Never send pig's
+  system prompt, transcript or tool results implicitly.
 - An ACP-owned pig session stays owned on resume or remote close. Never route its normal
   input to a different pig model; a new pig session is the way back.
 - Linked deletion runs only after pig's own deletion authorization, for full ACP UUIDs whose
   saved owner is the exact target pig session. Never run a broad conversation cleanup.
-- Never execute a native agy tool again in pig. Explicit startup consent and individual native
-  permission review are required. Only rejection or the server's offered one-time approval can
-  be returned; never grant automatically or persist permission grants. Do not change the native
-  permission mode or disable the sandbox. The former host bridge and its fixtures have been removed.
-- Native tool notifications are status-only and are displayed live through the renderer, without
-  raw input/result payloads. Historical records are rendered as data, never executed.
+- Every confirmation is reviewed by default: the conversation start, each pig host call, and
+  each ACP permission request. The person's own global settings may answer them instead:
+  `agy.skipPermissions` (official `--dangerously-skip-permissions`; `--sandbox` stays),
+  `agy.skipHostReview` (pig's per-call host dialog), and `agy.skipStartupApproval` (the
+  conversation-start dialog). Read them from the person's global file only, never from a
+  project, and pass no other value. Offer the server's own `allow_always` choice when it sends
+  one; never invent an option it did not offer.
+- The official Agent chooses its native mode from the options it advertises; pig may request
+  `auto` on a new conversation when the server offers it and never synthesizes a permission
+  reply. Native agy tools are never executed again in pig; ACP reports them as observations.
+- Pig host calls are real pig calls, so their cards carry the actual name, arguments and
+  results. Native agy notifications are status-only observations without raw payloads, and a
+  host call observed over ACP is drawn once from the bridge, not copied. Historical records are
+  rendered as data, never executed.
 - ACP ownership is scoped to the entire pig session, not its current tree branch. All `/agy`
   commands require the user command context.
 - The model catalogue is read-only `agy models`, warmed in the background only when the saved

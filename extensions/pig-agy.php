@@ -30,6 +30,9 @@ use PigAgy\AgyUsage;
 
 require_once __DIR__ . '/../src/AcpClient.php';
 require_once __DIR__ . '/../src/AcpCommand.php';
+require_once __DIR__ . '/../src/HostAccess.php';
+require_once __DIR__ . '/../src/ToolBridge.php';
+require_once __DIR__ . '/../src/BridgeServer.php';
 require_once __DIR__ . '/../src/AcpModels.php';
 require_once __DIR__ . '/../src/AcpContextUsage.php';
 require_once __DIR__ . '/../src/AgyUsage.php';
@@ -52,8 +55,8 @@ return static function (ExtensionApi $pig): void {
     $pig->registerUsage('agy-cli', ['en' => 'Antigravity CLI', 'zh-CN' => 'Antigravity CLI'], AgyUsage::fetch(...), status: false);
     // The official Antigravity harness owns the Agent and its conversation.
     $router = new AcpInputRouter($pig);
-    $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission): AcpClient => new AcpClient(
-        new StdioTransport(getenv('AGY_BIN') ?: 'agy', AcpCommand::arguments(), cwd: $workspace),
+    $agent = new AcpAgent(static fn (string $workspace, Closure $update, Closure $permission, bool $skipPermissions): AcpClient => new AcpClient(
+        new StdioTransport(getenv('AGY_BIN') ?: 'agy', AcpCommand::arguments($skipPermissions), cwd: $workspace),
         $update,
         $permission,
     ), $pig, onConversation: $router->claim(...));
