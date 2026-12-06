@@ -1,22 +1,21 @@
 # Changelog
 
-## Unreleased
+## [0.1.15] - 2026-12-06
+
+Requires pig 2.0.68 or newer.
 
 ### Added
 
-- The session-scoped HTTP MCP host-tool bridge is back: a loopback endpoint with a per-conversation bearer token, started and closed with the ACP connection. It lists the active `read`, `find`, `grep` and `read_skill` tools, plus `codemode` only under an exact `toolExposure.codemode: "direct"` setting. Every call goes through `AgentSession::executeTool()`, so schema validation, `tool_call` guards and the codemode sandbox still apply; a cached listing never authorizes a disabled tool. Host cards use the actual tool, arguments and result, and the ACP observation of the same call is not drawn twice.
-- Search uses `ffgrep`/`fffind` when the pig-fff extension registered them, with the built-in `grep`/`find` as fallback; `codemode` stays default-off for ordinary pig sessions and is only default-on for the ACP-owned session.
-- Automatic and manual compaction: `/agy compact` sends the Agent's advertised compact slash command once, and after each turn pig requests it automatically at 80% reported context usage (re-armed after usage drops; disable with `agy.autoCompact: false`). Nothing is sent when no compact command was advertised.
-- The bridge now opens pig's full coding toolset for the Agent — `read`, `find`, `grep`, `edit`, `write` and `bash` — and exposes `codemode` by default (an explicit `toolExposure.codemode: hidden` opts out). The ACP-owned session's previous tool loadout is restored when the connection closes.
+- The session-scoped HTTP MCP host-tool bridge is back: a loopback endpoint with a per-conversation bearer token, started and closed with the ACP connection. It opens pig's full coding toolset for the Agent — `read`, `edit`, `write`, `bash`, `read_skill`, `fffind`/`ffgrep` when the pig-fff extension is installed (built-in `find`/`grep` otherwise) — and exposes `codemode` by default for the ACP-owned session only; ordinary pig sessions keep their own exposure, and an explicit `toolExposure.codemode: hidden` opts out. The session's previous tool loadout is restored when the connection closes. Every call goes through `AgentSession::executeTool()`, so schema validation, `tool_call` guards and the codemode sandbox still apply; a cached listing never authorizes a disabled tool.
+- Host calls are drawn once as real pig tool cards with their actual name, arguments, result and duration; the matching ACP observation is not duplicated, and native agy notifications stay status-only. Historical records remain display-only.
 - The person's `agy.skipPermissions`, `agy.skipHostReview` and `agy.skipStartupApproval` settings answer the official, host and startup confirmations again. They are read from the global settings file only; `agy.skipPermissions` adds the official `--dangerously-skip-permissions` and `--sandbox` stays.
 - ACP permission review offers the server's own `allow_always` as the first choice when it sends one, then `Allow once`, then `Reject`; a recognized host call approved that way is not asked again until the conversation closes. The conversation-start dialog offers the project-read grant again, and a new conversation requests the server's `auto` mode when advertised.
-
+- Manual and automatic compaction: `/agy compact` sends the Agent's advertised compact slash command once, and after each turn pig requests it automatically at 80% reported context usage (re-armed after usage drops; disable with `agy.autoCompact: false`). Nothing is sent when no compact command was advertised.
 - The manual live probe is back: `scripts/probe-tool.php --live` verifies the real CLI bridge end to end with a synthetic unpredictable echo, and `--inspect-permission` prints sanitized permission metadata only. `ProbePermission` recognizes exactly the synthetic call and the server's `allow_once` option. It is never part of CI or the extension runtime.
 
 ### Changed
 
-- Removed the static project-context append and its review queue. `/agy context` now only explains that Antigravity reads pig's project files on demand through the host `read`/`find`/`grep` tools under the project-read grant, so the content is always current and no copy enters the Agent's system context. `/agy skills` remains local display only.
-- The transcript draws host calls from the bridge as real pig tool cards (name, arguments, result, duration) and keeps native agy notifications status-only. Historical records remain display-only.
+- Removed the static project-context append and its review queue. `/agy context` now only explains that Antigravity reads pig's project files on demand through the host read and search tools under the project-read grant, so the content is always current and no copy enters the Agent's system context. `/agy skills` remains local display only.
 
 ## [0.1.14] - 2026-12-06
 
