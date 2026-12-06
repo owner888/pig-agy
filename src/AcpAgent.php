@@ -99,6 +99,12 @@ final class AcpAgent
         return $this->active !== null;
     }
 
+    /** A connection is being created or configured, before any prompt turn has started. */
+    public function isStarting(): bool
+    {
+        return $this->active !== null && !$this->prompting;
+    }
+
     public function usageLine(): ?string
     {
         return $this->usage?->line();
@@ -279,7 +285,7 @@ final class AcpAgent
             return ['ok' => false, 'message' => 'Start or resume Antigravity before compacting.'];
         }
         if ($this->isBusy()) {
-            return ['ok' => false, 'message' => 'Wait for the active Antigravity turn before compacting.'];
+            return ['ok' => false, 'message' => 'Wait for Antigravity to finish starting or its current turn before compacting.'];
         }
         $command = $this->compactCommand();
         if ($command === null) {
@@ -435,7 +441,7 @@ final class AcpAgent
             throw new RuntimeException('Antigravity requires an idle, trusted interactive pig session with storage (not incognito)');
         }
         if ($this->active !== null) {
-            throw new RuntimeException('An Antigravity turn is already running');
+            throw new RuntimeException($this->prompting ? 'An Antigravity turn is already running' : 'Antigravity is still creating its session');
         }
         if ($this->owner !== null && $this->owner !== $ctx->sessionManager->getSessionId()) {
             throw new RuntimeException('Different pig session; close the ACP conversation first');

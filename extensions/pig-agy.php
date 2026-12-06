@@ -70,7 +70,12 @@ return static function (ExtensionApi $pig): void {
             }
             if ($agent->isBusy()) {
                 // A model change needs the idle ACP connection; asking mid-turn is not an error.
-                $ctx->ui->notify('Antigravity is still working. Change the model when this turn ends.', 'warning');
+                $ctx->ui->notify(
+                    $agent->isStarting()
+                        ? 'Antigravity is still creating the session. Choose the model when it is ready.'
+                        : 'Antigravity is still working on the current turn. Change the model when it ends.',
+                    $agent->isStarting() ? 'info' : 'warning',
+                );
                 return;
             }
             // Select the route before the first ACP await. Even a failed setup stays
@@ -100,7 +105,12 @@ return static function (ExtensionApi $pig): void {
                 // Typed while a turn (or the conversation's own setup) was still running: the
                 // words go back to the prompt rather than becoming an error nobody can act on.
                 $ctx->ui->setEditorText($prompt);
-                $ctx->ui->notify('Antigravity is still working. Your message is back in the prompt.', 'warning');
+                $ctx->ui->notify(
+                    $agent->isStarting()
+                        ? 'Antigravity is still creating the session. Your message is back in the prompt.'
+                        : 'Antigravity is still working on the current turn. Your message is back in the prompt.',
+                    $agent->isStarting() ? 'info' : 'warning',
+                );
                 return;
             }
             $answer = $agent->prompt($prompt, $ctx, $images);
@@ -220,7 +230,7 @@ return static function (ExtensionApi $pig): void {
                 return;
             }
             if ($agent->isBusy()) {
-                $ctx->ui->notify('Wait for the current ACP turn before generating a handoff.', 'warning');
+                $ctx->ui->notify('Wait for Antigravity to finish starting or its current turn before generating a handoff.', 'warning');
                 return;
             }
             try {
@@ -275,7 +285,7 @@ return static function (ExtensionApi $pig): void {
                 return;
             }
             if ($agent->isBusy()) {
-                $ctx->ui->notify('Wait for the active ACP turn before refreshing the model list.', 'warning');
+                $ctx->ui->notify('Wait for Antigravity to finish starting or its current turn before refreshing the model list.', 'warning');
                 return;
             }
             try {
