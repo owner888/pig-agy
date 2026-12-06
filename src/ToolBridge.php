@@ -75,7 +75,7 @@ final class ToolBridge
                 return McpDispatcher::result($id, [
                     'protocolVersion' => in_array($version, ['2025-03-26', '2025-06-18', '2025-11-25'], true) ? $version : '2025-11-25',
                     'capabilities' => ['tools' => new \stdClass()],
-                    'serverInfo' => ['name' => 'pig-agy-tools', 'version' => '0.1.15'],
+                    'serverInfo' => ['name' => 'pig-agy-tools', 'version' => '0.1.16'],
                     'instructions' => 'This server is how you work on the user\'s pig project'
                         . ($this->projectRoot === null ? '' : ' at ' . $this->projectRoot)
                         . '. The ACP session workspace is a disposable scratch directory, not the project. '

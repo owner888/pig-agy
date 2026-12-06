@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.16] - 2026-12-06
+
+Requires pig 2.0.68 or newer.
+
+### Added
+
+- The host bridge's MCP `initialize.instructions` names the project root and tells the Agent to use pig's read/search/edit/write/bash tools for project files instead of creating deliverables in its disposable workspace or returning temporary `file://` links.
+- The live transcript and Web/RPC preview show `Waiting for Antigravity…` from prompt submission until the first streamed chunk, so a slow model request no longer looks like a hang.
+
+### Changed
+
+- A message typed while the first session is still being created now says it is creating the session (informational), distinct from a turn still running (warning). Handoff, model refresh and compaction waits no longer assume a prompt turn.
+
 ## [0.1.15] - 2026-12-06
 
 Requires pig 2.0.68 or newer.

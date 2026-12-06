@@ -43,7 +43,7 @@ final class AcpClient
         $result = $this->request('initialize', [
             'protocolVersion' => 1,
             'clientCapabilities' => new \stdClass(),
-            'clientInfo' => ['name' => 'pig-agy', 'version' => '0.1.15'],
+            'clientInfo' => ['name' => 'pig-agy', 'version' => '0.1.16'],
         ], signal: $signal);
         if (($result['protocolVersion'] ?? null) !== 1) {
             throw new RuntimeException('Unsupported ACP protocol version');
