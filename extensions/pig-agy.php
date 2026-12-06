@@ -191,19 +191,26 @@ return static function (ExtensionApi $pig): void {
             $ctx->ui->notify($cancelled ? 'Antigravity cancellation requested.' : 'No active Antigravity turn or handoff.');
             return;
         }
-        if (in_array($args, ['context', 'context clear', 'skills'], true)) {
+        if ($args === 'compact') {
             try {
-                if ($args === 'context clear') {
-                    $agent->clearProjectContext();
-                    $ctx->ui->notify('Queued project context cleared.');
-                } elseif ($args === 'skills') {
-                    $metadata = AcpProjectContext::skillMetadata($ctx);
-                    $ctx->ui->notify($metadata === '' ? 'No visible skill descriptions.' : $metadata);
-                } else {
-                    $agent->reviewProjectContext($ctx);
-                }
+                $result = $agent->compact($ctx);
+                $ctx->ui->notify($result['message'], $result['ok'] ? 'info' : 'warning');
             } catch (Throwable $error) {
-                $ctx->ui->notify('Project context: ' . $error->getMessage(), 'warning');
+                $ctx->ui->notify('Antigravity compaction failed: ' . $error->getMessage(), 'error');
+            }
+            return;
+        }
+        if (in_array($args, ['context', 'context clear'], true)) {
+            // No static copy is sent. The Agent reads pig's project files through the host tools.
+            $ctx->ui->notify('Static project-context append was removed. Antigravity reads pig project files on demand through the host read tools, subject to the project read grant.');
+            return;
+        }
+        if ($args === 'skills') {
+            try {
+                $metadata = AcpProjectContext::skillMetadata($ctx);
+                $ctx->ui->notify($metadata === '' ? 'No visible skill descriptions.' : $metadata);
+            } catch (Throwable $error) {
+                $ctx->ui->notify('Skills: ' . $error->getMessage(), 'warning');
             }
             return;
         }
@@ -304,7 +311,7 @@ return static function (ExtensionApi $pig): void {
             return;
         }
         if (!in_array($args, ['doctor', 'doctor session'], true)) {
-            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | context [clear] | skills | cancel | model [id] | models refresh | thinking [level] | usage | close | doctor [session]');
+            $ctx->ui->notify('Usage: /agy on | off | chat [prompt] | handoff | skills | compact | cancel | model [id] | models refresh | thinking [level] | usage | close | doctor [session]');
             return;
         }
         $binary = getenv('AGY_BIN') ?: 'agy';
@@ -314,9 +321,8 @@ return static function (ExtensionApi $pig): void {
             $result = $client->initialize($ctx->signal);
             $caps = $result['agentCapabilities'] ?? [];
             $http = ($caps['mcpCapabilities']['http'] ?? false) === true;
-            $append = isset($caps['sessionCapabilities']['systemPrompt']) || ($caps['_meta']['antigravity']['systemPrompt']['append'] ?? false) === true;
             $version = $result['agentInfo']['version'] ?? '-';
-            $ctx->ui->notify("ACP v1 ready ({$version}); HTTP MCP: " . ($http ? 'supported' : 'not advertised') . '; system append: ' . ($append ? 'supported' : 'not advertised') . '.');
+            $ctx->ui->notify("ACP v1 ready ({$version}); HTTP MCP: " . ($http ? 'supported' : 'not advertised') . '.');
             if ($args === 'doctor session') {
                 // No credentials, host tools or model prompt are sent by this diagnostic.
                 $session = $client->request('session/new', ['cwd' => sys_get_temp_dir(), 'mcpServers' => []], signal: $ctx->signal);

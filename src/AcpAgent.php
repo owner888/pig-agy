@@ -11,7 +11,6 @@ use Pig\Async\AbortController;
 use Pig\Async\Async;
 use Pig\Async\Loop;
 use Pig\CodingAgent\Extensions\ExtensionApi;
-use Pig\CodingAgent\Extensions\ExtensionCommandContext;
 use Pig\CodingAgent\Extensions\ExtensionContext;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Theme\Theme;
@@ -28,8 +27,11 @@ use Throwable;
 final class AcpAgent
 {
     private const string DEFAULT_ACP_MODE = 'auto';
-    private const array READ_TOOLS = ['read', 'find', 'grep'];
-    private const array HOST_TOOLS = [...self::READ_TOOLS, 'codemode', 'read_skill'];
+    /** The base host tools; search is chosen per session (pig-fff first, built-ins as fallback). */
+    private const array HOST_BASE = ['edit', 'write', 'bash', 'codemode', 'read_skill'];
+    private const array BUILTIN_READ_TOOLS = ['read', 'find', 'grep'];
+    /** Automatic compaction when the Agent reports this much of its context window used. */
+    private const float COMPACT_AT = 0.8;
     private ?string $owner = null;
     private ?ExtensionContext $active = null;
     private ?AbortController $abort = null;
@@ -63,9 +65,16 @@ final class AcpAgent
     private bool $skipPermissions = false;
     private bool $skipHostReview = false;
     private bool $skipStartupApproval = false;
-
-    /** @var array{sessionId:string,text:string}|null explicitly reviewed, for the next connection only */
-    private ?array $reviewedContext = null;
+    /** @var list<string>|null the host session's active tools before the bridge widened them */
+    private ?array $previousActiveTools = null;
+    /** @var array<string,string>|null the person's toolExposure overrides before codemode was exposed */
+    private ?array $previousExposure = null;
+    /** The session whose loadout was widened, kept until the connection closes. */
+    private ?AgentSession $hostLoadoutSession = null;
+    /** @var array<string, string> advertised ACP slash commands, lower name => name */
+    private array $availableCommands = [];
+    private bool $compacting = false;
+    private bool $autoCompactArmed = true;
 
     /**
      * @param Closure(string, Closure, Closure, bool): AcpClient $connect
@@ -83,44 +92,6 @@ final class AcpAgent
         private readonly ?bool $skipStartupApprovalOverride = null,
     )
     {
-    }
-
-    /** Review the loaded project rules locally; nothing is sent until a later approved connection. */
-    public function reviewProjectContext(ExtensionCommandContext $ctx): void
-    {
-        if (!$ctx->hasUi || $ctx->sessionManager === null || !$ctx->isProjectTrusted() || !$ctx->isIdle() || $this->pig->isIncognito() || $this->active !== null || $this->client !== null) {
-            throw new RuntimeException('Review project context in an idle, trusted stored session before opening ACP.');
-        }
-        $this->reviewedContext = null;
-        $draft = AcpProjectContext::rules($ctx);
-        if ($draft['text'] === '') {
-            $ctx->ui->notify('No eligible loaded project rules to review.', 'info');
-            return;
-        }
-        if ($draft['omitted'] !== []) {
-            $ctx->ui->notify(count($draft['omitted']) . ' project rule file(s) omitted from the bounded draft.', 'info');
-        }
-        $reviewed = $ctx->ui->editor('Review project text for the next ACP connection', $draft['text']);
-        if ($reviewed === null) {
-            return;
-        }
-        $text = AcpProjectContext::validateReviewed($reviewed);
-        $choice = $ctx->ui->select('Use this reviewed text as additional official ACP context? Nothing else will be shared.', ['Cancel', 'Use reviewed project context'], ['timeout' => 60_000, 'blockedKind' => 'permission']);
-        if ($choice !== 'Use reviewed project context') {
-            return;
-        }
-        // The review can suspend; reject a stale command context before retaining its data.
-        $ctx->getSystemPromptOptions();
-        if ($this->pig->isIncognito() || !$ctx->isIdle() || $this->active !== null || $this->client !== null) {
-            throw new RuntimeException('The session changed during project context review.');
-        }
-        $this->reviewedContext = ['sessionId' => $ctx->sessionManager->getSessionId(), 'text' => $text];
-        $ctx->ui->notify('Reviewed project context queued for the next approved ACP connection.');
-    }
-
-    public function clearProjectContext(): void
-    {
-        $this->reviewedContext = null;
     }
 
     public function isBusy(): bool
@@ -282,15 +253,95 @@ final class AcpAgent
         if ($this->owner !== $ctx->sessionManager?->getSessionId()) {
             throw new RuntimeException('The pig session changed during the ACP turn');
         }
-        if ($this->pig->getSessionName() === null) {
+        if ($this->pig->getSessionName() === null && !str_starts_with(ltrim($prompt), '/')) {
             $name = trim((string) preg_replace('/\s+/u', ' ', $prompt));
 
             if ($name !== '') {
                 $this->pig->setSessionName(mb_substr($name, 0, 40, 'UTF-8'));
             }
         }
+        if (!$this->compacting) {
+            $this->maybeAutoCompact($ctx);
+        }
 
         return $answer;
+    }
+
+    /**
+     * Ask the official Agent to compact through its own advertised slash command. ACP has no
+     * client-triggered compaction RPC, so nothing is sent when the command was not advertised.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function compact(ExtensionContext $ctx): array
+    {
+        if ($this->client === null || $this->remoteId === null) {
+            return ['ok' => false, 'message' => 'Start or resume Antigravity before compacting.'];
+        }
+        if ($this->isBusy()) {
+            return ['ok' => false, 'message' => 'Wait for the active Antigravity turn before compacting.'];
+        }
+        $command = $this->compactCommand();
+        if ($command === null) {
+            return ['ok' => false, 'message' => 'The official Agent did not advertise a compact command; nothing was sent.'];
+        }
+        $this->compacting = true;
+        try {
+            $answer = $this->prompt('/' . $command, $ctx);
+        } catch (Throwable $error) {
+            return ['ok' => false, 'message' => 'Antigravity compaction failed: ' . $error->getMessage()];
+        } finally {
+            $this->compacting = false;
+        }
+        return ($answer['stopReason'] ?? null) === 'end_turn'
+            ? ['ok' => true, 'message' => 'Antigravity compaction requested.']
+            : ['ok' => false, 'message' => 'Antigravity did not finish compaction: ' . ($answer['stopReason'] ?? 'unknown')];
+    }
+
+    /** The advertised command that asks the Agent to compact its own context. */
+    private function compactCommand(): ?string
+    {
+        foreach ($this->availableCommands as $lower => $name) {
+            if ($lower === 'compact' || str_ends_with($lower, 'compact')) {
+                return $name;
+            }
+        }
+        return null;
+    }
+
+    /** Ask the Agent to compact when it reports at least 80% of its context window in use. */
+    private function maybeAutoCompact(ExtensionContext $ctx): void
+    {
+        if (!$this->autoCompactArmed || $this->usage === null) {
+            return;
+        }
+        if ($this->usage->ratio() < self::COMPACT_AT) {
+            $this->autoCompactArmed = true;
+            return;
+        }
+        if (!AcpCommand::autoCompact($ctx->cwd)) {
+            return;
+        }
+        $this->autoCompactArmed = false;
+        $command = $this->compactCommand();
+        if ($command === null) {
+            return;
+        }
+        $ratio = number_format($this->usage->ratio() * 100, 1);
+        try {
+            $this->compacting = true;
+            $answer = $this->prompt('/' . $command, $ctx);
+            $ctx->ui->notify(
+                ($answer['stopReason'] ?? null) === 'end_turn'
+                    ? 'Antigravity context reached ' . $ratio . '%; compaction requested.'
+                    : 'Antigravity context reached ' . $ratio . '%; compaction ended with ' . ($answer['stopReason'] ?? 'unknown') . '.',
+                ($answer['stopReason'] ?? null) === 'end_turn' ? 'info' : 'warning',
+            );
+        } catch (Throwable $error) {
+            $ctx->ui->notify('Antigravity auto-compaction failed: ' . $error->getMessage(), 'warning');
+        } finally {
+            $this->compacting = false;
+        }
     }
 
     /** @return array{ok:bool,message:string} No model prompt is sent when selecting a config option. */
@@ -409,32 +460,35 @@ final class AcpAgent
                 $this->skipHostReview = $this->skipHostReviewOverride ?? AcpCommand::skipHostReview($ctx->cwd);
                 $this->skipStartupApproval = $this->skipStartupApprovalOverride ?? AcpCommand::skipStartupApproval($ctx->cwd);
                 $binding = AcpBinding::load($ctx);
-                $reviewed = $this->reviewedContext;
-                if ($reviewed !== null && $reviewed['sessionId'] !== $ctx->sessionManager->getSessionId()) {
-                    throw new RuntimeException('Reviewed project context belongs to a different session.');
-                }
                 // A grant belongs to one conversation, never to a later session/new or resume.
                 $this->alwaysGranted = [];
+                $this->prepareHostTools();
                 $tools = array_column($this->catalog(), 'name');
                 $loadout = $this->hostSession->loadout();
                 $root = ToolSet::operations() === null && $loadout !== null ? realpath($this->hostSession->cwd()) : false;
                 $this->grantRoot = is_string($root) && $root !== DIRECTORY_SEPARATOR ? $root : null;
                 // An extension can replace a built-in under the same name; its semantics are
-                // not implied by that name, so it does not receive the project-wide grant.
-                $grantable = $this->grantRoot === null ? [] : array_values(array_intersect(self::READ_TOOLS, array_diff($tools, $loadout->customToolNames())));
+                // not implied by that name, so that name does not receive the project-wide grant.
+                // pig-fff's own fffind/ffgrep are read tools and keep the grant.
+                $custom = $loadout?->customToolNames() ?? [];
+                $grantable = $this->grantRoot === null ? [] : array_values(array_filter(
+                    $this->readTools(),
+                    static fn (string $name): bool => in_array($name, $tools, true)
+                        && (!in_array($name, self::BUILTIN_READ_TOOLS, true) || !in_array($name, $custom, true)),
+                ));
                 $label = $this->grantRoot === null ? 'Start with per-call review' : 'Allow project reads for this session';
-                $scope = $this->grantRoot === null ? 'No local project scope available; host calls require review.' : 'Grant built-in project reads inside: ' . $this->grantRoot . ' (' . ($grantable === [] ? 'none' : implode(', ', $grantable)) . ').';
+                $scope = $this->grantRoot === null ? 'No local project scope available; host calls require review.' : 'Grant project reads inside: ' . $this->grantRoot . ' (' . ($grantable === [] ? 'none' : implode(', ', $grantable)) . ').';
                 $nativeMode = $binding === null ? 'Default native mode: auto, which may approve routine actions.' : 'Resume the saved native mode supplied by Antigravity.';
                 $heading = $binding === null ? 'Start Antigravity ACP?' : 'Resume Antigravity ACP?';
                 $message = 'This pig session belongs to Antigravity once the ACP conversation is created; use /new for ordinary pig. Antigravity uses its own native permissions in a temporary workspace. ' . $nativeMode . ' Native actions do not pass pig hooks. ' . $scope . ' Pig permission hooks still apply; ACP permission requests remain interactive.';
-                if ($reviewed !== null) {
-                    $message .= ' The explicitly reviewed project text will be appended if the Agent advertises that capability.';
+                if (in_array('read', $tools, true)) {
+                    $message .= ' Project rules are not copied; read them through the host read tool when project conventions matter.';
                 }
                 if (in_array('read_skill', $tools, true)) {
                     $message .= ' Pig skills are listed by name; reading one requires approval.';
                 }
                 if (in_array('codemode', $tools, true)) {
-                    $message .= ' Codemode is explicitly enabled. Each script requires approval; it may call other pig tools and is not covered by the read grant.';
+                    $message .= ' Codemode is available by default. Each script requires approval, runs in pig\'s sandbox and may call other pig tools; it is not covered by the read grant.';
                 }
                 if ($binding !== null) {
                     $message .= ' Restore the saved official conversation without replaying pig history; its server mode is retained.';
@@ -444,8 +498,7 @@ final class AcpAgent
                 }
                 $this->grantedReads = $grantable;
                 $controller->signal->throwIfAborted();
-                $this->start($ctx, $binding, $reviewed['text'] ?? null);
-                $this->reviewedContext = null;
+                $this->start($ctx, $binding);
             }
             return $run();
         } catch (Throwable $error) {
@@ -479,11 +532,11 @@ final class AcpAgent
         }
     }
 
-    private function start(ExtensionContext $ctx, ?array $binding, ?string $reviewedContext): void
+    private function start(ExtensionContext $ctx, ?array $binding): void
     {
         $workspaceName = $binding['workspace'] ?? 'pig-agy-session-' . bin2hex(random_bytes(8));
         $workspace = $this->workspace = AcpBinding::workspace($workspaceName);
-        $bridge = new ToolBridge($this->catalog(...), $this->execute(...), self::HOST_TOOLS);
+        $bridge = new ToolBridge($this->catalog(...), $this->execute(...), $this->hostTools());
         $this->server = new BridgeServer($bridge);
         $this->server->start();
         $this->client = ($this->connect)($workspace, $this->update(...), $this->permission(...), $this->skipPermissions);
@@ -495,12 +548,9 @@ final class AcpAgent
         }
         $this->canClose = isset($caps['sessionCapabilities']['close']);
         $this->supportsImages = ($caps['promptCapabilities']['image'] ?? false) === true;
-        $append = $reviewedContext === null ? [] : AcpProjectContext::appendParams($caps, $reviewedContext);
-        if ($reviewedContext !== null && $append === []) {
-            throw new RuntimeException('ACP does not advertise context append; reviewed text was not sent.');
-        }
-        // Only the exact reviewed text is appended; host tools travel over the session's bridge.
-        $params = ['cwd' => $workspace, 'mcpServers' => [$this->server->descriptor()], ...$append];
+        // No static project-context append: the Agent reads pig's project files on demand through
+        // the host tools, and only the person's raw prompt travels in session/prompt.
+        $params = ['cwd' => $workspace, 'mcpServers' => [$this->server->descriptor()]];
         if ($binding !== null) {
             if (!isset($caps['sessionCapabilities']['resume'])) {
                 throw new RuntimeException('ACP cannot resume the saved conversation; use /agy close to forget it');
@@ -536,6 +586,64 @@ final class AcpAgent
         }
     }
 
+    /** `fffind`/`ffgrep` when the pig-fff extension registered them, otherwise the built-ins. */
+    private function searchTools(): array
+    {
+        $visible = [];
+        foreach ($this->hostSession?->allTools() ?? [] as $tool) {
+            if (in_array($tool['exposure'] ?? 'direct', ['direct', 'codemode', 'deferred'], true)) {
+                $visible[$tool['name']] = true;
+            }
+        }
+        return [
+            isset($visible['ffgrep']) ? 'ffgrep' : 'grep',
+            isset($visible['fffind']) ? 'fffind' : 'find',
+        ];
+    }
+
+    /** Project reads: the file reader plus the chosen search tools. */
+    private function readTools(): array
+    {
+        return ['read', ...$this->searchTools()];
+    }
+
+    /** Everything the bridge may expose for this connection. */
+    private function hostTools(): array
+    {
+        return array_values(array_unique([...$this->readTools(), ...self::HOST_BASE]));
+    }
+
+    /**
+     * The Agent's toolset is the pig host's, not the pig model's: every named host tool that is
+     * registered is active for this conversation, and codemode is exposed unless the person hid
+     * it explicitly. The previous loadout is restored when the ACP connection closes.
+     */
+    private function prepareHostTools(): void
+    {
+        $session = $this->hostSession;
+        $loadout = $session?->loadout();
+        if ($session === null || $loadout === null) {
+            return;
+        }
+        $wanted = [];
+        foreach ($session->allTools() as $tool) {
+            if (in_array($tool['name'], $this->hostTools(), true) && $tool['exposure'] !== 'hidden') {
+                $wanted[] = $tool['name'];
+            }
+        }
+        if ($wanted === []) {
+            return;
+        }
+        $this->hostLoadoutSession = $session;
+        $this->previousActiveTools = $session->activeTools();
+        $this->previousExposure = $session->settings()?->toolExposure() ?? [];
+        if (in_array('codemode', $wanted, true) && ($this->previousExposure['codemode'] ?? null) !== 'hidden') {
+            // Default on for the external Agent; an explicit `hidden` remains an opt-out.
+            $loadout->useToolExposure([...$this->previousExposure, 'codemode' => 'direct']);
+        }
+        $session->setActiveTools(array_values(array_unique([...$this->previousActiveTools, ...$wanted])));
+    }
+
     /**
      * The one conversation-start gate. With the person's setting it says the same thing in the
      * transcript and carries on; otherwise the dialog decides.
@@ -559,17 +667,11 @@ final class AcpAgent
             return [];
         }
         $catalog = [];
-        $codemodeOptIn = ($session->settings()?->toolExposure()['codemode'] ?? null) === 'direct';
         foreach ($session->allTools() as $tool) {
-            if (!$tool['active'] || $tool['exposure'] !== 'direct' || !in_array($tool['name'], self::HOST_TOOLS, true)) {
+            if (!$tool['active'] || $tool['exposure'] !== 'direct' || !in_array($tool['name'], $this->hostTools(), true)) {
                 continue;
             }
             if ($tool['name'] === 'codemode') {
-                // Respect the existing model-only default. A wildcard exposure is not consent
-                // to export a script runner; require an exact user/project setting.
-                if (!$codemodeOptIn) {
-                    continue;
-                }
                 // Require the actual active declaration and use its schema. Keep the registered
                 // compact intro and discovery helpers, not the prepared full nested-tool list.
                 $prepared = null;
@@ -587,6 +689,12 @@ final class AcpAgent
             }
             $catalog[] = $tool;
         }
+        foreach ($catalog as &$entry) {
+            if ($entry['name'] === 'read') {
+                $entry['description'] .= "\nRead the project's own rule files (AGENTS.md and its kind) through this tool when project conventions matter; no static project-context copy is sent.";
+            }
+        }
+        unset($entry);
         if (in_array('read', array_column($catalog, 'name'), true)) {
             $skillTool = AcpProjectContext::skillTool($session);
             if ($skillTool !== null) {
@@ -601,7 +709,7 @@ final class AcpAgent
         }
         $signatures = [];
         foreach ($catalog as $tool) {
-            if (in_array($tool['name'], self::READ_TOOLS, true)) {
+            if (in_array($tool['name'], $this->readTools(), true)) {
                 $signatures[] = Declarations::signature(['name' => $tool['name'], 'inputSchema' => $tool['parameters']]);
             }
         }
@@ -688,7 +796,8 @@ final class AcpAgent
         $root = $this->grantRoot;
         $session = $this->hostSession;
         $loadout = $session?->loadout();
-        if ($root === null || $session === null || $loadout === null || in_array($name, $loadout->customToolNames(), true) || !in_array($name, $this->grantedReads, true) || ToolSet::operations() !== null || realpath($session->cwd()) !== $root) {
+        $replacedBuiltIn = in_array($name, $loadout?->customToolNames() ?? [], true) && in_array($name, self::BUILTIN_READ_TOOLS, true);
+        if ($root === null || $session === null || $loadout === null || $replacedBuiltIn || !in_array($name, $this->grantedReads, true) || ToolSet::operations() !== null || realpath($session->cwd()) !== $root) {
             return false;
         }
         $path = $args['path'] ?? ($name === 'read' ? null : '.');
@@ -812,10 +921,19 @@ final class AcpAgent
 
     private function update(array $params): void
     {
-        if ($this->remoteId === null || ($params['sessionId'] ?? null) !== $this->remoteId) {
+        if (!is_string($params['sessionId'] ?? null) || ($this->remoteId !== null && $params['sessionId'] !== $this->remoteId)) {
             return;
         }
         $update = $params['update'] ?? [];
+        if (($update['sessionUpdate'] ?? null) === 'available_commands_update') {
+            $this->availableCommands = [];
+            foreach (is_array($update['availableCommands'] ?? null) ? $update['availableCommands'] : [] as $command) {
+                if (is_array($command) && is_string($command['name'] ?? null) && trim($command['name']) !== '') {
+                    $this->availableCommands[strtolower(trim($command['name']))] = trim($command['name']);
+                }
+            }
+            return;
+        }
         if (($update['sessionUpdate'] ?? null) === 'config_option_update' && is_array($update['configOptions'] ?? null)) {
             $this->configOptions = $update['configOptions'];
             return;
@@ -879,10 +997,20 @@ final class AcpAgent
         $this->client = null;
         $this->remoteId = null;
         $this->owner = null;
-        $this->reviewedContext = null;
         $this->configOptions = [];
         $this->usage = null;
         $this->prompting = false;
+        if ($this->hostLoadoutSession !== null) {
+            if ($this->previousExposure !== null) {
+                $this->hostLoadoutSession->loadout()?->useToolExposure($this->previousExposure);
+            }
+            if ($this->previousActiveTools !== null) {
+                $this->hostLoadoutSession->setActiveTools($this->previousActiveTools);
+            }
+        }
+        $this->hostLoadoutSession = null;
+        $this->previousActiveTools = null;
+        $this->previousExposure = null;
         $this->hostSession = null;
         $this->hostApproval = null;
         $this->alwaysGranted = [];

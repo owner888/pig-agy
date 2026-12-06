@@ -12,16 +12,19 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
   automatically replay pig's transcript or system prompt into Antigravity.
 - Tool cards must use pig's existing native renderer and actual arguments/results/details; never
   rewrite a renderer or replace images/nested results with a custom approximation.
-- The session-scoped HTTP MCP bridge exposes only the active host tools `read`, `find`, `grep`,
-  `read_skill`, and `codemode` when the person's exact `toolExposure.codemode` setting is
-  `direct`. A call runs through pig's own `AgentSession::executeTool()` path, so schema
+- The session-scoped HTTP MCP bridge opens pig's full coding toolset for the Agent (`read`,
+  `edit`, `write`, `bash`, `read_skill`, plus `fffind`/`ffgrep` from pig-fff when installed and
+  `find`/`grep` otherwise) and exposes `codemode` by default **for the ACP-owned session only**.
+  Ordinary pig sessions keep their own tool exposure; an explicit `toolExposure.codemode: hidden`
+  keeps codemode off here too. Restore the session's previous tool loadout when the connection
+  closes. A call runs through pig's own `AgentSession::executeTool()` path, so schema
   validation, `tool_call` guards and the codemode sandbox still apply. Never add a second
   executor, a model-only tool export, or a broad conversation-wide grant. The bridge closes with
   the ACP connection.
-- Project context is only the exact bounded text explicitly reviewed and confirmed by the user
-  before the next connection; use the standard command context's loaded project rules and the
-  advertised append interface, never automatic sharing or a prompt fallback. Never send pig's
-  system prompt, transcript or tool results implicitly.
+- Never copy project context into the Agent's session. The Agent reads pig's project files on
+  demand through the host `read`/`find`/`grep` tools under the project-read grant; `/agy context`
+  appends nothing and only explains this. Never send pig's system prompt, transcript or tool
+  results automatically, and never reintroduce a static append or its review queue.
 - An ACP-owned pig session stays owned on resume or remote close. Never route its normal
   input to a different pig model; a new pig session is the way back.
 - Linked deletion runs only after pig's own deletion authorization, for full ACP UUIDs whose
@@ -36,6 +39,10 @@ The ACP and MCP specifications, not private Google endpoints, define its wire fo
 - The official Agent chooses its native mode from the options it advertises; pig may request
   `auto` on a new conversation when the server offers it and never synthesizes a permission
   reply. Native agy tools are never executed again in pig; ACP reports them as observations.
+- Compaction follows ACP: never send a vendor RPC the Agent did not advertise. Use its
+  advertised compact slash command, once per threshold crossing, when the reported context
+  usage reaches 80%; automatic requests are on unless the person's `agy.autoCompact` is false.
+  `/agy compact` is the explicit manual path.
 - Pig host calls are real pig calls, so their cards carry the actual name, arguments and
   results. Native agy notifications are status-only observations without raw payloads, and a
   host call observed over ACP is drawn once from the bridge, not copied. Historical records are

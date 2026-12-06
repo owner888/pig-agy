@@ -27,12 +27,14 @@ final class CommandTest extends TestCase
             'skipPermissions' => true,
             'skipHostReview' => true,
             'skipStartupApproval' => true,
+            'autoCompact' => false,
         ]], JSON_THROW_ON_ERROR));
         // A cloned project must not be able to switch off the person's prompts.
         file_put_contents($root . '/project/.pig/settings.json', json_encode(['agy' => [
             'skipPermissions' => false,
             'skipHostReview' => false,
             'skipStartupApproval' => false,
+            'autoCompact' => true,
         ]], JSON_THROW_ON_ERROR));
         $previous = getenv('PIG_CODING_AGENT_DIR');
         putenv('PIG_CODING_AGENT_DIR=' . $root . '/home');
@@ -40,6 +42,7 @@ final class CommandTest extends TestCase
             self::assertTrue(AcpCommand::skipPermissions($root . '/project'));
             self::assertTrue(AcpCommand::skipHostReview($root . '/project'));
             self::assertTrue(AcpCommand::skipStartupApproval($root . '/project'));
+            self::assertFalse(AcpCommand::autoCompact($root . '/project'));
         } finally {
             $previous === false ? putenv('PIG_CODING_AGENT_DIR') : putenv('PIG_CODING_AGENT_DIR=' . $previous);
             unlink($root . '/home/settings.json');

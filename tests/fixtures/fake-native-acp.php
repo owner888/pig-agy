@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // A synthetic native conversation. It has no tools and accepts only explicitly expected context.
 $statePath = $argv[1];
-$expectedContext = $argv[2] ?? null;
+$logPath = $argv[2] ?? null;
 $state = ['id' => 'fixture-native', 'cwd' => null, 'turns' => 0, 'model' => 'fixture-one', 'thinking' => 'low'];
 $server = null;
 $send = static function (array $message): void {
@@ -49,7 +49,7 @@ while (($line = fgets(STDIN)) !== false) {
             if (($params['clientCapabilities'] ?? null) !== []) {
                 throw new RuntimeException('Unexpected host capabilities');
             }
-            $result = ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass(), ...($expectedContext === null ? [] : ['systemPrompt' => new stdClass()])]]];
+            $result = ['protocolVersion' => 1, 'agentCapabilities' => ['mcpCapabilities' => ['http' => true], 'sessionCapabilities' => ['resume' => new stdClass(), 'close' => new stdClass()]]];
         } elseif (in_array($method, ['session/new', 'session/resume'], true)) {
             if (!is_array($params['mcpServers'] ?? null) || count($params['mcpServers']) !== 1
                 || ($params['mcpServers'][0]['type'] ?? null) !== 'http' || ($params['mcpServers'][0]['name'] ?? null) !== 'pig-tools'
@@ -61,9 +61,8 @@ while (($line = fgets(STDIN)) !== false) {
                 throw new RuntimeException('Expected a loopback bridge');
             }
             $server = $params['mcpServers'][0];
-            $expectedAppend = $expectedContext === null ? null : ['mode' => 'append', 'content' => [['type' => 'text', 'text' => $expectedContext]]];
-            if (($params['systemPrompt'] ?? null) !== $expectedAppend) {
-                throw new RuntimeException('Unexpected reviewed context');
+            if (isset($params['systemPrompt']) || isset($params['_meta'])) {
+                throw new RuntimeException('No static project context is allowed');
             }
             if ($method === 'session/resume') {
                 if (!is_file($statePath)) {
@@ -95,6 +94,11 @@ while (($line = fgets(STDIN)) !== false) {
             $text = $params['prompt'][0]['text'] ?? '';
             $state['turns']++;
             $save();
+            if ($logPath !== null) {
+                file_put_contents($logPath, $text . "\n", FILE_APPEND);
+            }
+            // The compact command is advertised on every prompt, as a real Agent may.
+            $send(['method' => 'session/update', 'params' => ['sessionId' => $state['id'], 'update' => ['sessionUpdate' => 'available_commands_update', 'availableCommands' => [['name' => 'compact', 'description' => 'Compact the conversation']]]]]);
             if (in_array($text, ['cancel fixture', 'cancel hang fixture'], true)) {
                 $update('Partial fixture response');
                 $cancel = json_decode((string) fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
@@ -105,6 +109,13 @@ while (($line = fgets(STDIN)) !== false) {
                     continue; // deliberately do not acknowledge; the client must close after its grace period
                 }
                 $result = ['stopReason' => 'cancelled'];
+            } elseif ($text === '/compact') {
+                $update('Compacted fixture');
+                $result = ['stopReason' => 'end_turn'];
+            } elseif ($text === 'usage fixture') {
+                $send(['method' => 'session/update', 'params' => ['sessionId' => $state['id'], 'update' => ['sessionUpdate' => 'usage_update', 'used' => 90000, 'size' => 100000]]]);
+                $update('Turn ' . $state['turns'] . ': ' . $text);
+                $result = ['stopReason' => 'end_turn'];
             } elseif ($text === 'permission fixture') {
                 // No action is actually executed. This only checks the review response.
                 $send(['id' => 'review', 'method' => 'session/request_permission', 'params' => ['sessionId' => $state['id'], 'toolCall' => ['toolCallId' => 'fixture', 'title' => 'Synthetic action', 'rawInput' => ['fixture' => true]], 'options' => [['kind' => 'allow_once', 'optionId' => 'one'], ['kind' => 'allow_always', 'optionId' => 'all'], ['kind' => 'reject_once', 'optionId' => 'no']]]]);
@@ -151,6 +162,10 @@ while (($line = fgets(STDIN)) !== false) {
                 }
                 $send(['method' => 'session/update', 'params' => ['sessionId' => $state['id'], 'update' => ['sessionUpdate' => 'tool_call_update', 'toolCallId' => 'host-call', 'status' => 'completed']]]);
                 $update('Turn ' . $state['turns'] . ': ' . $text);
+                $result = ['stopReason' => 'end_turn'];
+            } elseif ($text === 'tools fixture') {
+                $listed = array_column($mcp($server, 'tools/list')['result']['tools'] ?? [], 'name');
+                $update('Turn ' . $state['turns'] . ': ' . implode(',', $listed));
                 $result = ['stopReason' => 'end_turn'];
             } else {
                 $update('Turn ' . $state['turns'] . ': ' . $text);

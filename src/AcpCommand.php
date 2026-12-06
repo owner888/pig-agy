@@ -15,6 +15,8 @@ final class AcpCommand
 
     public const string STARTUP_SETTING = 'agy.skipStartupApproval';
 
+    public const string AUTO_COMPACT_SETTING = 'agy.autoCompact';
+
     /** @return list<string> */
     public static function arguments(bool $skipPermissions = false): array
     {
@@ -40,6 +42,12 @@ final class AcpCommand
     public static function skipHostReview(string $cwd): bool
     {
         return self::setting($cwd, self::HOST_REVIEW_SETTING);
+    }
+
+    /** Automatic compaction is on unless the person turned it off in their own settings. */
+    public static function autoCompact(string $cwd): bool
+    {
+        return Settings::load($cwd, projectTrusted: false)->get(self::AUTO_COMPACT_SETTING) !== false;
     }
 
     private static function setting(string $cwd, string $key): bool

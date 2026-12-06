@@ -131,7 +131,7 @@ final class AcpTranscript
     {
         foreach (['name', 'title'] as $field) {
             $value = $call[$field] ?? null;
-            if (is_string($value) && preg_match('/\A(?:Run )?mcp_pig-tools_(read|find|grep|codemode|read_skill)\z/', $value, $match) === 1) {
+            if (is_string($value) && preg_match('/\A(?:Run )?mcp_pig-tools_(read|find|grep|fffind|ffgrep|edit|write|bash|codemode|read_skill)\z/', $value, $match) === 1) {
                 return $match[1];
             }
         }

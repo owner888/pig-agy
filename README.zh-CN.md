@@ -11,9 +11,9 @@
 - 经用户确认后，在独立临时工作区启动或恢复原生 ACP 会话。
 - 通过 `/model`、Web 模型选择器和 `/agy` 命令选择官方 Agent 的模型和思考等级。
 - 流式显示回复及实时原生工具卡片，保留本地展示历史，支持取消及恢复同一会话。
-- **pig 宿主工具通过会话级 HTTP MCP 桥提供给 Agent。** 桥是带每次会话独立 Bearer 令牌的 loopback 端点，随 ACP 连接启动和关闭。它只列出当前激活的 `read`、`find`、`grep`、`read_skill`，以及仅当用户精确设置 `toolExposure.codemode` 为 `direct` 时的 `codemode`。所有调用都走 pig 自己的 `AgentSession::executeTool()`：参数校验、`tool_call` 钩子和 codemode 沙箱仍然生效；缓存过的工具列表也不能授权已被禁用的工具。
+- **pig 宿主工具通过会话级 HTTP MCP 桥提供给 Agent。** 桥是带每次会话独立 Bearer 令牌的 loopback 端点，随 ACP 连接启动和关闭。它向 Agent 开放完整的 pig 编码工具集（`read`、`edit`、`write`、`bash`、`read_skill`，安装了 pig-fff 时使用 `fffind`/`ffgrep`，否则回退到内置 `find`/`grep`），并**仅对这个 ACP 会话**默认提供 `codemode`；普通 pig 会话仍保持自己的工具暴露设置，显式写 `toolExposure.codemode: hidden` 同样会关闭。ACP 会话关闭时会恢复该 pig 会话原有的工具装载。所有调用都走 pig 自己的 `AgentSession::executeTool()`：参数校验、`tool_call` 钩子和 codemode 沙箱仍然生效；缓存过的工具列表也不能授权已被禁用的工具。
 - 所有确认默认都交给用户审核：会话启动、每次 pig 宿主工具调用、每个 ACP 权限请求（服务器提供 `allow_always` 时它排在第一位）。用户可在自己的全局设置里让它们自动回答：`agy.skipPermissions` 加上官方 `--dangerously-skip-permissions`（沙箱保留）、`agy.skipHostReview` 跳过 pig 的逐次宿主确认、`agy.skipStartupApproval` 跳过会话启动确认。这些设置只读用户自己的全局文件，绝不读取项目文件。
-- 项目上下文仍然需要显式选择：只追加通过 `/agy context` 审核并确认的那段原文，不会自动发送 pig 的系统提示词、会话历史或工具结果。
+- 不向 Agent 会话复制任何静态项目上下文。Antigravity 在临时工作区内运行，按需通过宿主读取与搜索工具访问 pig 的真实项目文件，在项目读授权和 pig 自身钩子下执行；pig 的系统提示词、会话历史和工具结果不会自动发送。
 
 ## 服务边界
 
@@ -39,6 +39,7 @@ pig --extension ./extensions/pig-agy.php
 /agy thinking
 /agy chat [prompt]
 /agy cancel
+/agy compact
 /agy usage
 /agy close
 ```
@@ -57,11 +58,15 @@ pig --extension ./extensions/pig-agy.php
 
 通过 pig 的正常会话删除流程删除专属会话时，会调用现有关联清理处理器。仅校验确切所属会话及保存的远端 ID 后清理，失败则保留本地会话以便重试。即使本地 JSONL 进入废纸篓，外部删除也可能永久生效。测试不执行真实删除。
 
-## 审核项目上下文
+## 项目上下文
 
-打开 ACP 连接前，使用 `/agy context` 生成草稿，仅包含已加载的可信项目规则（项目目录或其 Git 根目录内）。全局规则、无关祖先目录和超预算内容均被排除。审核或编辑确切文本，再明确批准；下一次确认启动时，仅在官方 Agent 公布追加能力的情况下追加该文本。若不支持追加，则在发送文本前拒绝启动。审核内容只在当前 pig 会话的内存中保存，连接后消耗；`/agy context clear`、关闭、重载或会话替换都会清除它。
+不会把 pig 项目内容复制进 Agent 的会话。Antigravity 在临时工作区内运行，按需通过宿主工具读取 pig 的真实项目文件，因此内容始终是最新的，且每次调用都经过 pig 的 `tool_call` 钩子。启动时的项目读授权允许读取 pig 项目根目录内的读工具；根目录之外的路径和其他工具仍需逐次确认。`/agy context` 不再追加任何内容，只会给出提示；也没有待清除的审核队列。
 
-`/agy skills` 在本地列出可见 Skill 的名称及简介，不读取文件，也不发送给 Agent。需要时可手动把相关内容加入审核草稿。
+`/agy skills` 在本地列出可见 Skill 的名称及简介，不读取文件，也不发送给 Agent；Agent 可以通过受审核的 `read_skill` 宿主工具读取指定 Skill。
+
+## 压缩
+
+ACP 没有由客户端触发压缩的 RPC。Agent 可以公布 `compact` 斜杠命令；`/agy compact` 会在连接空闲时把它作为一次普通提示词发送，未公布该命令时会明确提示。自动压缩默认开启：每轮结束后，若 Agent 报告上下文窗口已用至少 80%，pig 会发送一次该压缩命令，直到用量回落到阈值以下才会再次触发。在用户全局设置里把 `agy.autoCompact` 设为 `false` 可关闭自动请求，`/agy compact` 仍然可用。
 
 ## 任务交接
 
@@ -85,6 +90,6 @@ pig --extension ./extensions/pig-agy.php
 ../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests
 ```
 
-若 pig 工作区在其他位置，可设置 `PIG_DIR`。原生夹具要求 loopback 宿主桥，验证临时工作区和会话身份，并测试模型和思考等级选择、宿主工具发现与执行、ACP 与宿主确认流程、展示记录、明确拒绝权限请求、取消、恢复及审核上下文的批准与拒绝。不使用真实账号、模型或 CLI。
+若 pig 工作区在其他位置，可设置 `PIG_DIR`。原生夹具要求 loopback 宿主桥，验证临时工作区和会话身份，并测试模型和思考等级选择、宿主工具发现与执行、ACP 与宿主确认流程、展示记录、明确拒绝权限请求、取消、恢复，以及加载的项目规则不会被复制进 `session/new`。不使用真实账号、模型或 CLI。
 
 测试集合包含纯协议模拟子进程、带鉴权的桥往返、原生状态事件及历史卡片回放。

@@ -43,6 +43,12 @@ final readonly class AcpContextUsage
         return 'ACP context: ' . number_format($this->used) . '/' . number_format($this->size) . ' (' . number_format($this->used / $this->size * 100, 1) . '%)';
     }
 
+    /** How much of the reported context window is used, 0..1. */
+    public function ratio(): float
+    {
+        return $this->used / $this->size;
+    }
+
     public function toArray(): array
     {
         return ['used' => $this->used, 'size' => $this->size, ...($this->amount === null ? [] : ['cost' => ['amount' => $this->amount, 'currency' => $this->currency]])];

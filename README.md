@@ -11,9 +11,9 @@ Requires pig 2.0.68 or newer and its current extension API, including the read-o
 - Start or resume an approved native ACP conversation in a separate temporary workspace.
 - Select the official Agent's model and thinking level in `/model`, the Web picker, or `/agy` commands.
 - Stream replies and live native tool cards, retain local display history, cancel, and resume the same saved conversation.
-- **Pig host tools reach the Agent through a session-scoped HTTP MCP bridge.** The bridge is a loopback endpoint with a per-conversation bearer token, started with the ACP connection and closed with it. It lists only the active `read`, `find`, `grep` and `read_skill` tools, plus `codemode` when the person's exact `toolExposure.codemode` setting is `direct`. Everything runs through pig's own `AgentSession::executeTool()`: schema validation, `tool_call` hooks and the codemode sandbox still apply, and a cached listing never authorizes a disabled tool.
+- **Pig host tools reach the Agent through a session-scoped HTTP MCP bridge.** The bridge is a loopback endpoint with a per-conversation bearer token, started with the ACP connection and closed with it. It opens the full pig coding toolset for the Agent (`read`, `edit`, `write`, `bash`, `read_skill`, plus `fffind`/`ffgrep` from the pig-fff extension when installed and the built-in `find`/`grep` otherwise) and exposes `codemode` by default **for that ACP-owned session only**; ordinary pig sessions keep their own tool exposure, and an explicit `toolExposure.codemode: hidden` keeps codemode off here too. The ACP-owned session's previous tool loadout is restored when the connection closes. Everything runs through pig's own `AgentSession::executeTool()`: schema validation, `tool_call` hooks and the codemode sandbox still apply, and a cached listing never authorizes a disabled tool.
 - Every confirmation is reviewed by default: the conversation start, each pig host call, and each ACP permission request (the server's own `allow_always` is the first choice when it offers one). The person's global settings may answer them instead: `agy.skipPermissions` adds the official `--dangerously-skip-permissions` (the sandbox stays), `agy.skipHostReview` answers pig's per-call host dialog, and `agy.skipStartupApproval` answers the conversation-start dialog. These are read from the person's own file only, never a project's.
-- Project context remains opt-in: only the exact text reviewed and confirmed through `/agy context` is appended, and no pig system prompt, transcript or tool result is sent automatically.
+- No static project-context copy is appended. Antigravity reads pig's project files on demand through the host read and search tools, under the project-read grant and pig's own hooks; pig's system prompt, transcript and tool results are never sent automatically.
 
 ## Service boundaries
 
@@ -39,6 +39,7 @@ Select `agy/<model-id>` from `/model` or the Web picker, or use:
 /agy thinking
 /agy chat [prompt]
 /agy cancel
+/agy compact
 /agy usage
 /agy close
 ```
@@ -57,11 +58,15 @@ Press the normal interrupt key (Esc by default) or the Web Stop control to cance
 
 Deleting an owned session through pig's normal session deletion flow also invokes the existing linked cleanup handler. It validates the exact owning session and saved remote IDs before cleanup; failure retains the local session for retry. External deletion can be permanent even if the local JSONL goes to trash. No live deletion is performed by the tests.
 
-## Reviewed project context
+## Project context
 
-Before opening an ACP connection, `/agy context` drafts only the already-loaded rules in the trusted project's directory (or its git root). Global rules, unrelated ancestors and over-budget data are excluded. Review or edit the exact text, then explicitly approve it; the next approved startup appends that text only if the official Agent advertises the append capability. Unsupported append stops startup without sending the text. The queued review is scoped to the current pig session, lives in memory, is consumed on connection and cleared by `/agy context clear`, close, reload or session replacement.
+Nothing from the pig project is copied into the Agent's session. Antigravity runs in its temporary workspace and reads pig's real project files on demand through the host tools, so the content is always current and each call passes pig's `tool_call` hooks. The conversation-start grant allows project reads inside the pig project root; paths outside it and other tools still ask per call. `/agy context` no longer appends anything and only says so; there is no queued review to clear.
 
-`/agy skills` lists the visible skill names and descriptions locally. It does not read Skill files or send them to the Agent. You can include relevant text manually in the reviewed context if needed.
+`/agy skills` lists the visible skill names and descriptions locally. It does not read Skill files or send them to the Agent; the Agent can read a named skill through the reviewed `read_skill` host tool.
+
+## Compaction
+
+ACP has no client-triggered compaction RPC. The Agent may advertise a `compact` slash command; `/agy compact` sends it once as a normal prompt when the connection is idle, and says so when no such command was advertised. Automatic compaction is on by default: after a turn, when the Agent reports at least 80% of its context window used, pig sends the advertised compact command once and re-arms only after usage drops below the threshold. Set `agy.autoCompact` to `false` in the person's global settings to turn the automatic request off; `/agy compact` remains available.
 
 ## Handoff
 
@@ -85,6 +90,6 @@ With the pig checkout and its development dependencies next to this directory:
 ../pig/vendor/bin/phpunit --no-configuration --bootstrap tests/bootstrap.php tests
 ```
 
-Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture requires the loopback host bridge, validates the temporary workspace and session identity, and tests model/thinking selection, host tool discovery and execution, the ACP and host confirmation flows, display records, explicit rejection, cancellation, resume and reviewed-context approval/refusal. No real account, model or CLI is used.
+Set `PIG_DIR` if the pig checkout is elsewhere. The native fixture requires the loopback host bridge, validates the temporary workspace and session identity, and tests model/thinking selection, host tool discovery and execution, the ACP and host confirmation flows, display records, explicit rejection, cancellation and resume. It also checks that the loaded project rules are not copied into `session/new`. No real account, model or CLI is used.
 
 The suite includes protocol-only subprocess tests, an authenticated bridge round trip, native status events and historical card replay.

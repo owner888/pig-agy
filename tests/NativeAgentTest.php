@@ -5,6 +5,7 @@ declare(strict_types=1);
 use PHPUnit\Framework\TestCase;
 use Pig\Agent\Agent;
 use Pig\Agent\AgentOptions;
+use Pig\Agent\AgentToolResult;
 use Pig\Agent\ToolExecutionEndEvent;
 use Pig\Agent\ToolExecutionStartEvent;
 use Pig\Agent\ToolExecutionUpdateEvent;
@@ -16,6 +17,8 @@ use Pig\CodingAgent\Extensions\ExtensionApi;
 use Pig\CodingAgent\Extensions\ExtensionRunner;
 use Pig\CodingAgent\Extensions\ExtensionUi;
 use Pig\CodingAgent\Extensions\LoadedExtension;
+use Pig\CodingAgent\Extensions\RegisteredTool;
+use Pig\CodingAgent\Extensions\ToolDefinition;
 use Pig\CodingAgent\Session\AgentSession;
 use Pig\CodingAgent\Session\SessionManager;
 use Pig\CodingAgent\ToolExecutionRenderer;
@@ -77,7 +80,7 @@ final class NativeAgentTest extends TestCase
                 self::assertSame(['Always allow (this conversation)', 'Allow once', 'Reject'], $choices);
                 return 'Always allow (this conversation)';
             }
-            self::assertStringContainsString('Grant built-in project reads inside:', $title);
+            self::assertStringContainsString('Grant project reads inside:', $title);
             self::assertStringContainsString(str_starts_with($heading, 'Resume') ? 'Resume the saved native mode' : 'Default native mode: auto', $title);
             self::assertStringContainsString('Pig permission hooks still apply', $title);
             self::assertSame(['Reject', 'Allow project reads for this session'], $choices);
@@ -264,6 +267,158 @@ final class NativeAgentTest extends TestCase
             foreach ($environment as $key => $value) {
                 $value === false ? putenv($key) : putenv($key . '=' . $value);
             }
+            rmdir($root . '/home');
+            rmdir($root);
+        }
+    }
+
+    public function testTheBridgeExposesTheFullHostToolsetAndCodemodeByDefault(): void
+    {
+        Loop::reset();
+        $root = sys_get_temp_dir() . '/pig-agy-tools-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        mkdir($root . '/project', 0700);
+        mkdir($root . '/home', 0700);
+        $environment = [];
+        foreach (['HOME', 'PIG_CODING_AGENT_DIR', 'PI_HOME'] as $key) {
+            $environment[$key] = getenv($key);
+            putenv($key . '=' . $root . '/home');
+        }
+        $session = null;
+        $acp = null;
+        try {
+            $project = $root . '/project';
+            $api = new ExtensionApi($root, 'fixture-native.php');
+            $store = SessionManager::create($root, $root . '/session.jsonl');
+            $runner = new ExtensionRunner([new LoadedExtension('fixture-native.php', 'fixture-native.php', 'fixture-native', $api)], $root, $store);
+            $pig = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
+            // Registered like the real codemode tool: model-only and not active by default.
+            $fixtureTool = static fn (string $name, string $description): RegisteredTool => new RegisteredTool('fixture.php', 'fixture.php', new ToolDefinition(
+                $name,
+                ucfirst($name),
+                $description,
+                ['type' => 'object', 'properties' => ['pattern' => ['type' => 'string']], 'required' => ['pattern']],
+                static fn (): AgentToolResult => new AgentToolResult([]),
+            ));
+            $custom = new CustomToolSet([
+                new RegisteredTool('fixture.php', 'fixture.php', new ToolDefinition(
+                    'codemode',
+                    'Codemode',
+                    'Run a synthetic script.',
+                    ['type' => 'object', 'properties' => ['code' => ['type' => 'string']], 'required' => ['code']],
+                    static fn (): AgentToolResult => new AgentToolResult([]),
+                    exposure: 'model-only',
+                    defaultActive: false,
+                )),
+                $fixtureTool('ffgrep', 'Fast grep'),
+                $fixtureTool('fffind', 'Fast find'),
+            ]);
+            $loadout = new ToolLoadout($pig, $project, ['read', 'edit', 'write', 'bash'], $custom, $runner);
+            $loadout->apply();
+            $session = new AgentSession($pig, $project, $store, extensionRunner: $runner, loadout: $loadout);
+            $session->setMode('rpc');
+            $renderer = $this->createStub(ToolExecutionRenderer::class);
+            $runner->wire($session, $this->createStub(ExtensionUi::class), static fn () => $renderer);
+            $before = $session->activeTools();
+            self::assertNotContains('codemode', $before);
+            $state = $root . '/state.json';
+            $acp = new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(
+                new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-native-acp.php', $state], cwd: $cwd),
+                $update,
+                $permission,
+            ), $api, null, false, false, true);
+            $answer = Async::run(fn (): array => $acp->prompt('tools fixture', $runner->context()));
+            $names = explode(',', substr($answer['text'], strlen('Turn 1: ')));
+            foreach (['read', 'fffind', 'ffgrep', 'edit', 'write', 'bash', 'codemode'] as $name) {
+                self::assertContains($name, $names);
+            }
+            // The plugin's tools replace the built-in find/grep for the bridge.
+            self::assertNotContains('find', $names);
+            self::assertNotContains('grep', $names);
+            Async::run(static fn () => $acp->close());
+            // The pig model's own loadout is put back when the ACP connection closes.
+            $after = $session->activeTools();
+            sort($before);
+            sort($after);
+            self::assertSame($before, $after);
+            self::assertSame('model-only', array_column($session->allTools(), 'exposure', 'name')['codemode']);
+        } finally {
+            if ($acp !== null) {
+                Async::run(static fn () => $acp->close());
+            }
+            $session?->dispose();
+            foreach (glob($root . '/*') ?: [] as $file) {
+                is_file($file) ? unlink($file) : null;
+            }
+            foreach ($environment as $key => $value) {
+                putenv($value === false ? $key : $key . '=' . $value);
+            }
+            rmdir($root . '/project');
+            rmdir($root . '/home');
+            rmdir($root);
+        }
+    }
+
+    public function testAutomaticAndManualCompactionUseTheAdvertisedCommand(): void
+    {
+        Loop::reset();
+        $root = sys_get_temp_dir() . '/pig-agy-compact-' . bin2hex(random_bytes(8));
+        mkdir($root, 0700);
+        mkdir($root . '/project', 0700);
+        mkdir($root . '/home', 0700);
+        $environment = [];
+        foreach (['HOME', 'PIG_CODING_AGENT_DIR', 'PI_HOME'] as $key) {
+            $environment[$key] = getenv($key);
+            putenv($key . '=' . $root . '/home');
+        }
+        $session = null;
+        $acp = null;
+        try {
+            $project = $root . '/project';
+            $state = $root . '/state.json';
+            $log = $root . '/prompts.log';
+            $api = new ExtensionApi($root, 'fixture-native.php');
+            $store = SessionManager::create($root, $root . '/session.jsonl');
+            $runner = new ExtensionRunner([new LoadedExtension('fixture-native.php', 'fixture-native.php', 'fixture-native', $api)], $root, $store);
+            $pig = new Agent(new AgentOptions(streamFn: static fn () => throw new LogicException('No pig model request')));
+            $loadout = new ToolLoadout($pig, $project, ['read'], new CustomToolSet(), $runner);
+            $loadout->apply();
+            $session = new AgentSession($pig, $project, $store, extensionRunner: $runner, loadout: $loadout);
+            $session->setMode('rpc');
+            $renderer = $this->createStub(ToolExecutionRenderer::class);
+            $runner->wire($session, $this->createStub(ExtensionUi::class), static fn () => $renderer);
+            $acp = new AcpAgent(static fn (string $cwd, Closure $update, Closure $permission): AcpClient => new AcpClient(
+                new StdioTransport(PHP_BINARY, [__DIR__ . '/fixtures/fake-native-acp.php', $state, $log], cwd: $cwd),
+                $update,
+                $permission,
+            ), $api, null, false, false, true);
+            Async::run(function () use ($acp, $runner, &$log): void {
+                try {
+                    $ctx = $runner->context();
+                    // 90% usage and an advertised `compact` command: the turn triggers a second
+                    // prompt with that command, not a model turn.
+                    self::assertSame('Turn 1: usage fixture', $acp->prompt('usage fixture', $ctx)['text']);
+                    self::assertSame("usage fixture\n/compact", trim((string) file_get_contents($log)));
+                    $manual = $acp->compact($ctx);
+                    self::assertTrue($manual['ok']);
+                    self::assertSame('Antigravity compaction requested.', $manual['message']);
+                    self::assertSame("usage fixture\n/compact\n/compact", trim((string) file_get_contents($log)));
+                } finally {
+                    $acp->close();
+                }
+            });
+        } finally {
+            if ($acp !== null) {
+                Async::run(static fn () => $acp->close());
+            }
+            $session?->dispose();
+            foreach (glob($root . '/*') ?: [] as $file) {
+                is_file($file) ? unlink($file) : null;
+            }
+            foreach ($environment as $key => $value) {
+                putenv($value === false ? $key : $key . '=' . $value);
+            }
+            rmdir($root . '/project');
             rmdir($root . '/home');
             rmdir($root);
         }
