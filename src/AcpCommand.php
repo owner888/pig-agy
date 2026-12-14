@@ -17,6 +17,11 @@ final class AcpCommand
 
     public const string AUTO_COMPACT_SETTING = 'agy.autoCompact';
 
+    public const string PROMPT_TIMEOUT_SETTING = 'agy.promptTimeout';
+
+    /** Seconds a turn may run before the client gives up; 30 minutes unless the person says otherwise. */
+    public const float DEFAULT_PROMPT_TIMEOUT = 1800.0;
+
     /** @return list<string> */
     public static function arguments(bool $skipPermissions = false): array
     {
@@ -48,6 +53,14 @@ final class AcpCommand
     public static function autoCompact(string $cwd): bool
     {
         return Settings::load($cwd, projectTrusted: false)->get(self::AUTO_COMPACT_SETTING) !== false;
+    }
+
+    /** A long exploration or a test suite is not a hang; the person's own budget decides. */
+    public static function promptTimeout(string $cwd): float
+    {
+        $value = Settings::load($cwd, projectTrusted: false)->get(self::PROMPT_TIMEOUT_SETTING);
+
+        return is_int($value) || is_float($value) ? (float) $value : self::DEFAULT_PROMPT_TIMEOUT;
     }
 
     private static function setting(string $cwd, string $key): bool

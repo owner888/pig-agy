@@ -65,6 +65,8 @@ final class AcpAgent
     private bool $skipPermissions = false;
     private bool $skipHostReview = false;
     private bool $skipStartupApproval = false;
+    /** Seconds this turn may run; from `agy.promptTimeout`, read once the session is known. */
+    private float $promptTimeout = AcpCommand::DEFAULT_PROMPT_TIMEOUT;
     /** @var list<string>|null the host session's active tools before the bridge widened them */
     private ?array $previousActiveTools = null;
     /** @var array<string,string>|null the person's toolExposure overrides before codemode was exposed */
@@ -90,6 +92,8 @@ final class AcpAgent
         private readonly ?bool $skipPermissionsOverride = null,
         private readonly ?bool $skipHostReviewOverride = null,
         private readonly ?bool $skipStartupApprovalOverride = null,
+        /** Seconds a turn may run, or null to read `agy.promptTimeout` from the person's settings. */
+        private readonly ?float $promptTimeoutOverride = null,
     )
     {
     }
@@ -243,7 +247,7 @@ final class AcpAgent
                     'sessionId' => $this->remoteId,
                     // The only content from pig is the person's raw prompt. No pig persona or replayed history.
                     'prompt' => $content,
-                ], 600, $promptAbort->signal);
+                ], $this->promptTimeout, $promptAbort->signal);
             } finally {
                 $off?->__invoke();
                 $this->clearCancelTimer();
@@ -467,6 +471,7 @@ final class AcpAgent
                 $this->skipPermissions = $this->skipPermissionsOverride ?? AcpCommand::skipPermissions($ctx->cwd);
                 $this->skipHostReview = $this->skipHostReviewOverride ?? AcpCommand::skipHostReview($ctx->cwd);
                 $this->skipStartupApproval = $this->skipStartupApprovalOverride ?? AcpCommand::skipStartupApproval($ctx->cwd);
+                $this->promptTimeout = $this->promptTimeoutOverride ?? AcpCommand::promptTimeout($ctx->cwd);
                 $binding = AcpBinding::load($ctx);
                 // A grant belongs to one conversation, never to a later session/new or resume.
                 $this->alwaysGranted = [];

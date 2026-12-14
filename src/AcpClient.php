@@ -59,9 +59,9 @@ final class AcpClient
         }
         $id = $this->nextId++;
         $deferred = $this->pending[$id] = new Deferred();
-        $timer = Loop::get()->delay($timeout, static function () use ($deferred, $method): void {
+        $timer = Loop::get()->delay($timeout, static function () use ($deferred, $method, $timeout): void {
             if (!$deferred->isComplete()) {
-                $deferred->error(new RuntimeException("ACP {$method} timed out"));
+                $deferred->error(new RuntimeException("ACP {$method} timed out after {$timeout}s"));
             }
         });
         $listener = $signal?->onAbort(static function (string $reason) use ($deferred): void {
